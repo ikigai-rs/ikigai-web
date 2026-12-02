@@ -130,7 +130,9 @@ fn sparql_select() -> FnEndpoint {
         let dataset: Vec<String> = match named {
             Some(graphs) => {
                 if let Some(denied) = graphs.iter().find(|g| !readable(g)) {
-                    return Err(Error::Denied(format!("urn:cap:store:read:graph:{denied}")));
+                    return Err(Error::Denied(
+                        format!("urn:cap:store:read:graph:{denied}").into(),
+                    ));
                 }
                 graphs
             }
