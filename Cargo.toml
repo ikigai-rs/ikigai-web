@@ -11,7 +11,7 @@
 # entry. Renaming the package alone kept the running daemon, the supervision and
 # the re-registration untouched.
 name = "ikigai-web-server"
-version = "0.6.4"
+version = "0.7.0"
 edition = "2021"
 description = "Browse an ikigai kernel from a web browser: an HTTP face over a kernel composed from the machine's normal config-home mounts. Loopback by default (GET→Source, HEAD→Exists, GET /meta/{iri}→Meta, one POST route: annotation minting); a non-loopback bind (web.bind/--bind) serves read-only — the write surface is disabled, not gated — and requires a capability ceiling (web.cap/--cap) that every request on every route is issued under. Accept↔conneg; typed errors→status codes. Plus /sparql: a read-only, content-negotiated SPARQL face with a same-origin editor page."
 license = "MIT OR Apache-2.0"
@@ -62,7 +62,8 @@ repository = "https://github.com/ikigai-rs/ikigai-web"
 # 2026-11-15: move the ecosystem dependencies below to core 0.3 together.
 # Gone requires core >=0.3.1; ikigai-web 0.4.3 supplies its shared error_status
 # mapping and requires core >=0.3.2. The other moves keep one core type graph.
-ikigai-core = "0.3.2"
+# Core 0.5 cascade: 0.5.7 turns clean reuse on by default.
+ikigai-core = "0.5.7"
 # RemoteSpace/MountedRemote — the Resolver→Space adapters that let this process
 # compose the machine's peers (gonk, on a typical machine) behind IRI prefixes.
 #
@@ -74,14 +75,14 @@ ikigai-core = "0.3.2"
 #
 # ★ 2026-10-27 moved it to 0.2.1, its newest release, on core 0.2 (ledger #2261, #2362):
 # a 0.1 resolve links a 0.1 core, and the graph would carry two cores.
-ikigai-resolve = "0.4.0"
+ikigai-resolve = "0.8.0"
 # The IPC client transport: dial a Unix-socket peer (wire hello). Above the old
 # 0.1.13 floor, which was already the true minimum for its own reason: below it
 # a resolver never redials, so a peer restart left this process's mounted
 # namespace dead until the process itself restarted.
 #
 # 2026-10-27 moved it to 0.2.0, its newest release, on core 0.2 (ledger #2261, #2362).
-ikigai-ipc = "0.4.0"
+ikigai-ipc = "0.7.0"
 # `TurtleRenderer` — the Meta renderer `mounts::compose` injects. Core ships
 # none, and a kernel without one cannot render `urn:kernel:catalog`: this
 # server answered 500 on that route (a link its own index emits) until
@@ -90,7 +91,7 @@ ikigai-ipc = "0.4.0"
 #
 # 2026-10-27 moved it to 0.2.0 with core, the streams release (ledger #2261, #2362): the
 # old `0.1.68` pin meant `<0.2.0` under 0.x rules.
-ikigai-vocab = "0.3.0"
+ikigai-vocab = "0.5.7"
 # The door's two rules, from their ONE implementation in the ecosystem (ledger #1813):
 # `OriginCheck` (refuse a write another origin started) and `SecurityHeaders::html_door`
 # / `HTML_DOOR_CSP` (the page policy). This is the cli's inbound-HTTP transport library,
@@ -101,14 +102,14 @@ ikigai-vocab = "0.3.0"
 #
 # 2026-10-27 moved it to 0.2.0, its newest release and its first on core 0.2 (ledger
 # #2261, #2362). Still a CEILING: `^0.2.0` is `<0.3.0`.
-ikigai-web = "0.4.3"
+ikigai-web = "0.7.0"
 # `ikigai_fn::html`: the ecosystem's one HTML escaper and URL-segment encoder (ledger
 # #1813, FND-H), in place of the private `html_escape` and `urlencode` this crate used to
 # carry. 0.5.0 is the first release with the `html` module. A CEILING: `^0.5.0` is `<0.6.0`.
 #
 # 2026-10-27 moved it to 0.7.0, its newest release, on core 0.2 (ledger #2261, #2362), and
 # the one the `ikigai-web` 0.2.0 above requires. A CEILING: `^0.7.0` is `<0.8.0`.
-ikigai-fn = "0.10.0"
+ikigai-fn = "0.13.0"
 # The accept loop + per-connection tasks. Multi-thread because the forwarding
 # endpoints round-trip the wire SYNCHRONOUSLY (ikigai-resolve), each in-flight
 # request parks a worker thread.
@@ -148,7 +149,7 @@ libc = "0.2"
 #
 # 0.12.0 adds BODIES and BODY-INPUTS by default. The suite retains each kernel's
 # shared root to probe body methods; the library's core floor stays at 0.2.0.
-ikigai-conformance = "0.14.0"
+ikigai-conformance = "0.16.0"
 # `run_blocking` is the suite's own executor; the by-hand pins need one too.
 # (The peer half of the mount — a real Unix-socket kernel server — is
 # `ikigai-ipc::serve`, already a normal dependency for its client half.)
@@ -160,11 +161,11 @@ tempfile = "3"
 # shim in front of a real v8 server. Already in the graph via ikigai-ipc.
 #
 # 2026-10-27 moved it to 0.2.0, its newest release, on core 0.2 (ledger #2261, #2362).
-ikigai-wire = "0.4.0"
+ikigai-wire = "0.7.0"
 # `ratio` and `Rgba::parse`: the WCAG contrast arithmetic the editor's color tests check
 # against (`src/sparql.rs`, ledger #1645), from the ecosystem's one implementation of it
 # rather than a private copy. 0.4.0 is its release on core 0.2. A CEILING: `<0.5.0`.
-ikigai-a11y = "0.6.0"
+ikigai-a11y = "0.8.0"
 
 [[bin]]
 name = "ikigai-web"

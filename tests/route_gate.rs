@@ -371,10 +371,13 @@ fn the_face_issues_under_its_ceiling_so_a_declared_scope_gates_the_route() {
         .build()
         .expect("runtime");
     match runtime.block_on(kernel.issue(write, &Capability::scoped(Vec::<String>::new()))) {
-        Err(Error::Denied(detail)) => assert!(
-            detail.contains(CAP_ANNOTATE),
-            "the refusal names the declared scope: {detail}"
-        ),
+        Err(ref error @ Error::Denied(ref detail)) => {
+            assert!(
+                detail.contains(CAP_ANNOTATE),
+                "the refusal names the declared scope: {detail}"
+            );
+            assert_eq!(error.lacking(), [CAP_ANNOTATE]);
+        }
         other => panic!("under no grants: Denied, got {other:?}"),
     }
     assert!(

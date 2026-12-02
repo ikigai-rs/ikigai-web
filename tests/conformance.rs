@@ -616,10 +616,13 @@ fn a_declared_scope_is_enforced_across_the_mount_and_the_refusal_writes_nothing(
         request(Verb::Sink, "urn:demo:ledger", &[("content", "nope")]),
         &no_grants(),
     ) {
-        Err(Error::Denied(detail)) => assert!(
-            detail.contains(CAP_WRITE),
-            "the refusal names the declared scope: {detail}"
-        ),
+        Err(ref error @ Error::Denied(ref detail)) => {
+            assert!(
+                detail.contains(CAP_WRITE),
+                "the refusal names the declared scope: {detail}"
+            );
+            assert_eq!(error.lacking(), [CAP_WRITE]);
+        }
         other => panic!("under no grants: Denied, got {other:?}"),
     }
     assert_eq!(

@@ -162,6 +162,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
+name = "cssparser"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11119743ad110e8c1bdccd930d7f5c30c99e5fc76a7b63ec9807e84eef0c5f59"
+dependencies = [
+ "dtoa-short",
+ "itoa",
+ "smallvec",
+]
+
+[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -170,6 +181,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "dtoa"
+version = "1.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590"
+
+[[package]]
+name = "dtoa-short"
+version = "0.3.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87"
+dependencies = [
+ "dtoa",
 ]
 
 [[package]]
@@ -586,10 +612,11 @@ dependencies = [
 
 [[package]]
 name = "ikigai-a11y"
-version = "0.6.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85119f2185d7c2e49d9753fec8d460afd1f9c95fa6408a245cb952e0861b4b05"
+checksum = "7bbfe0076e2ef039a6f5f4fd6b72e932280c5f953360aea50a10c66819512b13"
 dependencies = [
+ "cssparser",
  "ikigai-core",
  "serde",
  "serde_json",
@@ -598,9 +625,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-conformance"
-version = "0.14.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a78dda2d7dad6a85f607400f81e80affcfcaa8f3f7bd9d3d303d67908b8d708"
+checksum = "a68b2df6549c79caf448cde2ef5e1516fe6cd183fb6d471197efa261d2833aa0"
 dependencies = [
  "async-trait",
  "futures",
@@ -612,9 +639,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-core"
-version = "0.3.5"
+version = "0.5.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2de9ae0e84bd82b82fee481f9cf62549356b11a02fe04cdc8c73bee1c831b713"
+checksum = "2d3269b51d4c31ec7e8d44af3ce9dee5f0dbc34940080475729c1e1eae01a10f"
 dependencies = [
  "async-trait",
  "blake3",
@@ -629,23 +656,24 @@ dependencies = [
 
 [[package]]
 name = "ikigai-fn"
-version = "0.10.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e01a553e7f296ef6868a699cac28853d4c1bbd03955d987c1299df943cd67c5a"
+checksum = "26a237a7bebb8bfe0fdaedc9d07a0583b51793ecaac331fad31cdd7b89b2bf7c"
 dependencies = [
  "async-trait",
  "futures-util",
  "html5ever",
  "ikigai-core",
+ "pulldown-cmark",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "ikigai-http"
-version = "0.6.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "110e67948bdc00f7e4927a2a7a7c5c4ac2316def917722c1707173fce003e1a7"
+checksum = "4f14d9c6d353e768af4bede60ceba11bca8f87a44808b1faa43726487901e689"
 dependencies = [
  "async-trait",
  "base64",
@@ -653,14 +681,15 @@ dependencies = [
  "futures-util",
  "httpdate",
  "ikigai-core",
+ "percent-encoding",
  "url",
 ]
 
 [[package]]
 name = "ikigai-ipc"
-version = "0.4.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70e1fa223924d01740a7cbd4fb4d659b10bb7d3ae7f4af69793907ff2fee15d0"
+checksum = "df41d9ce65094cb606804e68df89bdc8fc8781e20adba8b3e76025df65d1afaf"
 dependencies = [
  "futures",
  "ikigai-core",
@@ -672,9 +701,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-resolve"
-version = "0.4.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53a19d49188f0b07c6c417ec9d2eb4136dc4aa73c90669fbfa40d8eca7c377a1"
+checksum = "e81adde3ac5e7538bdd6943c83a146864f70887d1a2c8f18505721a3c16189fe"
 dependencies = [
  "async-trait",
  "futures",
@@ -685,9 +714,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-vocab"
-version = "0.3.5"
+version = "0.5.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55e1645d83d5224e54a898a4fa3cb3ce3aefa3d1854c2eb3fc9c3ecd3f8e8e07"
+checksum = "79551df851b1b697a9789c48118087e9556e2d49bb2d6897c1cfb06f2a3c3275"
 dependencies = [
  "ikigai-core",
  "serde_json",
@@ -695,9 +724,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-web"
-version = "0.4.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18be41fd33960720c74577243286b5b1db9b56087b9c09d780e895db160fee37"
+checksum = "e24845cb6d0649a595f9b7573c450bf4cc9e49a1f48a0212e67140ab7de01750"
 dependencies = [
  "blake3",
  "bytes",
@@ -718,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "ikigai-web-server"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "futures",
  "ikigai-a11y",
@@ -737,9 +766,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-wire"
-version = "0.4.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e97c254c0f99c00c6e5c8625b6eb912b3d2ad7449e0982583f555b40376a5e2"
+checksum = "d62bbaa53d18cbcc34640d32f0836f034eec0d38d90b12deed0327eefd54f67f"
 dependencies = [
  "ikigai-core",
  "ikigai-resolve",
@@ -1081,6 +1110,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]
@@ -1475,6 +1515,12 @@ name = "toml_write"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-ident"
