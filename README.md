@@ -230,49 +230,52 @@ silently degrade over IPC.
 ## Request handling: where this door differs from the library's
 
 This server parses and routes HTTP itself (`src/serve.rs`). The ecosystem's inbound-HTTP
-library, the cli's `ikigai-web` (pinned at 0.8.1), has its own door, and none of that door's
-request handling reaches this one. Only three pieces are shared: `OriginCheck`, the
-`html_door` page policy and `error_status`, the typed-error to status mapping.
+library, the cli's `ikigai-web` (pinned at 0.8.1), has its own door, and almost none of that
+door's request handling reaches this one. Three pieces are shared code: `OriginCheck`, the
+`html_door` security headers and page policy, and `error_status`, the typed-error to status
+mapping. `src/accept.rs` (what an accept error means for the loop) is a copy of the library's
+table, not shared code: the library does not export it.
 
-**Decision (ledger #4224): this server keeps its own door for now.** The move was weighed
-first and is not possible from this crate today:
+**Decision (ledger #4224): this server keeps its own door for now.** What is true at 0.8.1:
 
-- The library's answering path (`answer` and `answer_admitted`, where Accept, 406,
-  preconditions, OPTIONS, CORS, Range, the error page, 429 and endpoint headers live) is
-  `pub(crate)`. A door with its own router can only reach `read_request`,
-  `write_response`/`write_answer` and `error_status`. None of those negotiates or judges a
-  request.
-- Taking the library's whole door (`serve_with_listener`) means taking its addressing as
-  well: a path maps to an IRI through the mechanical `/noun/partition/key` → `urn:` default
-  or a route table. This server's addresses are the IRI itself (`/urn:repo:x:tree`,
-  `/meta/{iri}`, `/browse/{iri}`) plus pages, assets and `/k/` commands the kernel does not
-  serve. Carrying all of that would mean binding the pages, the assets, `/sparql`, `/k/` and
-  the `/{uri}` mapping as kernel endpoints and routes, with the loopback `Host` gate, the
-  read-only gate and the ceiling re-expressed as an `AdmitFn` and a `CapFn`. That rewrite is
-  open work, not something done here. Each route, flag, configuration key, default bind and
-  ceiling grant listed above stays as it is.
+- The library's negotiation, preconditions, OPTIONS, CORS, Range, error pages, rate limit and
+  endpoint headers all live in `answer` and `answer_admitted`, which are `pub(crate)`. A server
+  with its own router, as this one is, cannot use them.
+- The library's whole door (`serve_with_listener`) could carry most of this server: `/{iri}`,
+  `/browse/{iri}` and the pages, through raw route variables (`{+p1}`, one route per path
+  depth) and local endpoints. ikigai-gonk's `src/doors.rs` does this.
+- What it cannot carry is `/k/<command>`. A command contains spaces (`/k/source urn:x as=…`),
+  and the library rebuilds an IRI from the path and answers `400` when that IRI does not parse
+  (ledger #438). The browse faces are written against `/k/`, so dropping it is not an option.
 
-Until that move lands, each difference below is the stated behavior, not an accident.
-`tests/http.rs` `every_route_answers_as_recorded` records each route's status and headers,
-along with one probe per row. Any change to one of them fails that test and is listed in the
-CHANGELOG.
+The move is large and waits on ledger #438. Until it lands, each difference below is the
+stated behavior. Where a row says **known defect**, the behavior is recorded as it is, not
+defended. `tests/http.rs` `every_route_answers_as_recorded` records the status and headers of
+each route on loopback, a few requests on a non-loopback bind, and a probe for most rows below
+(named in the row). A change to one of those answers fails that test and is listed in the
+CHANGELOG. Rows with no probe are read from the source.
 
-| Library behavior | This server today | Why it stays for now |
+| Library behavior (0.8.1) | This server today | Why it stays for now |
 | --- | --- | --- |
-| `Accept` q-values decide between faces | The first recognized media type in header order wins, and q is ignored (`text/html;q=0.1, text/turtle;q=0.9` gets HTML) | `serve::accept_face` predates q-value handling. Adopting the library's negotiation is ledger #4226 |
-| `406 Not Acceptable` when no face satisfies `Accept` | The endpoint's default face, `200` (`Accept: image/png` gets `text/plain`) | A browser or `curl` that names an unusual type still gets something readable. Changing this is ledger #4226 |
-| `If-Match` / `If-None-Match` judged against the selected view, `412` on a failed `If-Match` | `If-None-Match` gives `304` on reads. `If-Match` is ignored, and the server never answers `412` | The one write route mints annotations and has no prior version to match. Ledger #4227 |
-| `HEAD` carries GET's headers | `HEAD /{uri}` is `Exists`, so it carries no `ETag` and no `Vary` | `HEAD` here asks whether a resource exists without rendering it, which saves a mounted peer a full `Source`. Ledger #4225 |
-| `OPTIONS` answers the resource's verbs | `405` with `Allow` | This server publishes no cross-origin API, so there is no preflight to answer |
-| CORS (`Access-Control-*`) by policy | Closed: no CORS headers are sent | The library's default is closed too. Opening one would let another origin read what the ceiling grants |
-| `Range` / `206` | Ignored: the whole representation, `200` | Every answer is sent whole. Range support belongs to the move onto the library's door rather than to a second implementation here |
-| An error a browser asked for as `text/html` is a page | Errors are `text/plain`, every time | The error body is the typed error's message. A page for browsers belongs to the move onto the library's door rather than to a second implementation here |
-| `429` per-source rate limits | None | Loopback is the owner. A LAN bind is read-only under a ceiling, and the operator's network controls who connects |
-| Endpoint response headers (the `HTTP_ENTITY` envelope) | Not read: an endpoint's representation is sent as its bytes, with `Cache-Control` from its expiry | Taking an envelope's headers would let a mounted peer set headers on this origin's responses. That needs the library's closed list (`EndpointHeader`), which comes with the move |
-| Request intake: `413` past 1 MiB, separate header/body/write deadlines, a `503` connection cap, keep-alive | `MAX_BODY`/`MAX_HEAD` (`413`/`431`), one read budget (`408`), one request per connection, no connection cap | This server's intake predates the library's. Its accept loop already shares the library's errno handling (`src/accept.rs`) |
+| `Accept` q-values decide between faces | The first recognized media type in header order wins, and q is ignored (probe: `text/html;q=0.1, text/turtle;q=0.9` gets HTML; the library would ask for Turtle) | Known defect, ledger #4226. `serve::accept_face` predates q-value handling |
+| `406 Not Acceptable`, but only when the resource declares its faces and none of them satisfies `Accept` or `?as=` | Never `406`: the endpoint's default face, `200` | Known defect, ledger #4226. The probe (`Accept: image/png` on a fixture that declares no faces) gets the same `200` from the library, so it shows this server's answer, not a difference |
+| `If-Match` / `If-None-Match` judged on writes only, against the selected view; `412` when one fails | `If-None-Match` gives `304` on reads. `If-Match` is ignored everywhere and the server never answers `412`. `POST /urn:iki:annotation:{id}` can update an existing annotation, so an `If-Match` there is a lost-update guard this server drops (probe: `If-Match: "nope"` on that POST gets `200`; an `If-Match` on a GET is ignored by both doors) | Known defect, ledger #4227 |
+| `HEAD` carries GET's status and headers, `Content-Length` included | On `/{iri}`, `HEAD` is `Exists`, and `serve::head` answers `200` only when that answer is the text `true`. An endpoint that ignores the verb and returns its content (browse's tree and file do) gets `404` on HEAD and `200` on GET. `Content-Type` is always `text/plain` and `Content-Length` is `0`; no `ETag`, no `Vary` (probe: GET and HEAD of `/urn:pure`). Pages and assets answer HEAD with GET's headers | Known defect, ledger #4225 |
+| `OPTIONS` answers `204` with an `Allow` built from the resource's declared verbs | `405` on `/{iri}`, `/meta/`, `/sparql` and `/k/`; `200` with the page or asset on pages and assets; `403` on a non-loopback bind (probes on each) | This server publishes no cross-origin API, so there is no preflight to answer. A client asking which methods a resource has gets no true answer here (see the `Allow` row); its contract is at `/meta/{iri}`. Known defect for that question |
+| `Allow` from the resource's declared verbs | Hard-coded per branch: `POST /urn:hello` says `GET, HEAD` while PUT, DELETE and OPTIONS on the same resource say `GET, HEAD, POST`; the `/k/` 405s carry no `Allow`; pages and assets answer any method with `200` (probe: `DELETE /sparql.js`) | Known defect |
+| PUT, PATCH (Sink) and DELETE (Delete) mapped onto verbs | Not mapped: `405`. GET is Source, HEAD is Exists, POST is Sink on the annotation family only | This server's one write surface is the annotation Sink through POST (`serve::ANNOTATION_ROOTS`); widening it is a decision of its own |
+| CORS (`Access-Control-*`) by policy, closed by default | Closed: no CORS headers are sent, and no policy can open them | The probe (a cross-origin GET) gets the same answer from the library's default. Opening one would let another origin read what the ceiling grants |
+| `Range` / `206`: GET only, one range, for a seekable streamed body with a known length and a strong tag | Ignored: the whole representation, `200` | Every answer here is held as bytes, never streamed, and the library answers such a body whole too. The probe (`Range` on a small body) gets the same `200` from both |
+| An error a client asked for as `text/html` is an HTML page with the error's status | Errors are `text/plain` (probe: `Accept: text/html` on a missing IRI). A browser's failed query on `/sparql` is the editor page with the error in it and status `200` (probe: `/sparql?query=nonsense`) | Known defect: the `/sparql` page says success while the query failed. The text error is the typed error's message |
+| `429` for a per-source rate limit, and for a kernel `RetryAfter` error, with `Retry-After` when the delay is known | No rate limit of its own. A mounted peer's `RetryAfter` error is answered `429` (through `error_status`), without `Retry-After` | Known defect for the missing `Retry-After`, ledger #1919. No rate limit: loopback is the owner, a LAN bind is read-only under a ceiling, and the operator's network controls who connects |
+| Endpoint response headers (the `HTTP_ENTITY` envelope), through a closed list | Not read: a representation is sent as its bytes, with `Cache-Control` from its expiry | Taking an envelope's headers would let a mounted peer set headers on this origin's responses. That needs the library's closed list (`EndpointHeader`), which comes with the move |
+| Caching headers: `Vary` names `Authorization`, `Cookie`, `Origin`, `HX-Request` as they apply; `private` when credentials shaped the answer | `Vary` names only `Accept`; `Cache-Control` never says `private`; a deadline is always `max-age` | Every request on a bind is answered under one authority (root on loopback, the ceiling off it), so no answer depends on a credential. Known defect for `HX-Request`: the `/k/` faces answer htmx and browsers the same bytes today, so nothing varies yet |
+| A write with an empty answer is `204`; `?description` answers the resource's OpenAPI description | An empty write answer is `200`. There is no `?description`: `description` passes to the endpoint as an argument | Known defect for the `204`. `/meta/{iri}` is this server's description of a resource |
+| Query arguments: a repeated argument is `400` (a list argument is joined); a malformed percent-escape is `400`; `principal` is dropped from every query, and `received` and `client` from a write's, because the door sets them | A repeated argument: the last wins (`/sparql` joins a repeated `graph=`). A pair with a malformed escape is dropped. `principal`, `client` and `received` in a query are passed to the endpoint | Known defect. No door here sets those three, so an endpoint reads whatever the caller wrote; an endpoint must not trust them from this server |
+| Request intake (hyper): chunked bodies, `100 Continue`, `400` on an unreadable `Content-Length`, `413` past the body limit, header/body/write deadlines, a `503` connection cap, keep-alive | `Transfer-Encoding: chunked` is ignored and the body dropped (probe: a chunked POST is admitted, empty). An unreadable `Content-Length` counts as `0`. No `100 Continue`. `MAX_BODY`/`MAX_HEAD` (`413`/`431`), one read budget (`408`), one request per connection, no connection cap | Known defect for chunked bodies, `Content-Length` and `100 Continue`. The rest predates the library's intake |
 
-The three per-behavior items (#4225 HEAD, #4226 Accept, #4227 If-Match) stay open on the
-ledger. They close when this server moves onto the library's door, or one at a time if a
+The three per-behavior items (ledger #4225 HEAD, ledger #4226 Accept, ledger #4227 If-Match)
+stay open. They close when this server moves onto the library's door, or one at a time if a
 behavior is adopted here first.
 
 ## /sparql — the SPARQL face

@@ -1472,86 +1472,178 @@ fn head_never_carries_a_body_on_any_route() {
     }
 }
 
-/// Every route's answer today, status and headers, one line each (ledger #4224). The door this
-/// server writes is its own, not the `ikigai-web` library's (README, "Request handling: where
-/// this door differs from the library's"), and this table is what pins that: a change to any
-/// answer below, the library's door adopted or not, fails here and is listed in the CHANGELOG.
-/// The probes past the routes are the library behaviors the README names one by one: Accept
-/// q-values, an unsatisfiable Accept, `If-Match`, OPTIONS, a cross-origin read, Range and a
-/// browser asking for an error.
+/// The answers the probes in [`every_route_answers_as_recorded`] cover today, status and headers,
+/// one line each (ledger #4224). The door this server writes is its own, not the `ikigai-web`
+/// library's (README, "Request handling: where this door differs from the library's"), and this
+/// table is what pins that: a change to any answer below, the library's door adopted or not,
+/// fails here and is listed in the CHANGELOG. It covers each route this server has, on loopback,
+/// plus a few requests to the non-loopback (read-only) fixture; it is not every method on every
+/// route.
 ///
-/// Each line is `METHOD target [request headers] => status | response headers`, the headers
-/// lowercased, sorted and joined by `; ` (the security headers every answer carries are left
-/// out after the first line that shows them, see [`DOOR_HEADERS`]). The body, its length and
-/// the ETag's value are not pinned: whether a validator is sent is.
+/// Each line is `[fixture] METHOD target [request headers] => status | response headers`, the
+/// headers lowercased, sorted and joined by `; `. The security headers every answer carries are
+/// shown on the first line only (see [`DOOR_HEADERS`]), except `Content-Security-Policy`, which
+/// differs by route and is shown on every line, shortened to `page` (this server's own page
+/// policy) or `sandbox` (the relayed policy, the page policy plus `sandbox`). `Content-Length`
+/// is shown for HEAD only, where it says what a GET's body would be. The body and the ETag's
+/// value are not pinned: whether a validator is sent is.
+///
+/// ★ Several lines are KNOWN DEFECTS recorded as they are, not the intended answers:
+///
+/// - `POST /urn:hello` answers `Allow: GET, HEAD` while PUT, DELETE and OPTIONS on the same
+///   resource answer `Allow: GET, HEAD, POST`. The `Allow` values are hard-coded per branch.
+/// - `HEAD /urn:pure` is 404 while `GET /urn:pure` is 200: HEAD is `Exists`, and an endpoint
+///   that ignores the verb and answers its content (as browse's tree and file do) never says
+///   `true` (ledger #4225). The HEAD carries `text/plain` and `Content-Length: 0`, never GET's.
+/// - The chunked POST is admitted with its body dropped: `Transfer-Encoding` is not read.
+///
+/// The probes past the routes stand for the library behaviors the README names. Some would get
+/// the SAME answer from the library's door at 0.8.1, so they show this server's behavior, not a
+/// difference: `Accept: image/png` on `/urn:hello` (the library refuses with 406 only when the
+/// resource declares its faces, and this fixture declares none), `If-Match` on a GET (the library
+/// checks `If-Match` on writes only), the cross-origin read (the library sends no CORS headers
+/// by default either) and `Range` on a small body (the library serves 206 only for a seekable
+/// streamed body with a known length and a strong tag). The probes that DO differ: the q-value
+/// `Accept` (the library would pick Turtle), `If-Match` on an annotation POST (the library would
+/// answer 412; here it is ignored and the write goes through), OPTIONS on a resource (the
+/// library answers it), the browser's failed lookup (the library would answer an HTML page) and
+/// `HEAD /urn:pure` (the library's HEAD carries GET's status and headers).
 #[test]
 fn every_route_answers_as_recorded() {
-    let probes: &[(&str, &str, &str)] = &[
-        ("GET", "/", ""),
-        ("HEAD", "/", ""),
-        ("GET", "/htmx.min.js", ""),
-        ("GET", "/browse.css", ""),
-        ("GET", "/shell.js", ""),
-        ("GET", "/sparql.css", ""),
-        ("GET", "/sparql.js", ""),
-        ("GET", "/sparql", "Accept: text/html\r\n"),
-        ("GET", "/sparql?query=SELECT%20*%20WHERE%20%7B%7D", ""),
-        ("GET", "/browse/urn:hello", ""),
-        ("GET", "/meta/urn:hello", ""),
-        ("GET", "/urn:hello", ""),
-        ("HEAD", "/urn:hello", ""),
-        ("GET", "/urn:hello", "Accept: text/html\r\n"),
-        ("GET", "/urn:hello?as=text/turtle", ""),
-        ("GET", "/urn:missing", ""),
-        ("GET", "/urn:gone", ""),
-        ("GET", "/urn:denied", ""),
-        ("GET", "/urn:asleep", ""),
-        ("GET", "/urn:taken", ""),
-        ("GET", "/urn:redirect", ""),
-        ("GET", "/not-an-iri", ""),
-        ("GET", "/http:example", ""),
-        ("POST", "/urn:hello", "Content-Length: 0\r\n"),
-        ("POST", "/urn:iki:annotation", "Content-Length: 0\r\n"),
-        ("PUT", "/urn:hello", "Content-Length: 0\r\n"),
-        ("DELETE", "/urn:hello", ""),
-        ("GET", "/urn:hello", "Host: evil.example\r\n"),
-        // The library's behaviors, one probe each.
+    const LOOP: bool = false;
+    const LAN: bool = true;
+    let probes: &[(bool, &str, &str, &str)] = &[
+        (LOOP, "GET", "/", ""),
+        (LOOP, "HEAD", "/", ""),
+        (LOOP, "OPTIONS", "/", ""),
+        (LOOP, "GET", "/htmx.min.js", ""),
+        (LOOP, "GET", "/browse.css", ""),
+        (LOOP, "GET", "/shell.js", ""),
+        (LOOP, "GET", "/sparql.css", ""),
+        (LOOP, "GET", "/sparql.js", ""),
+        (LOOP, "DELETE", "/sparql.js", ""),
+        (LOOP, "GET", "/sparql", "Accept: text/html\r\n"),
+        (LOOP, "GET", "/sparql?query=SELECT%20*%20WHERE%20%7B%7D", ""),
         (
+            LOOP,
+            "GET",
+            "/sparql?query=nonsense",
+            "Accept: text/html\r\n",
+        ),
+        (LOOP, "GET", "/sparql?query=nonsense", ""),
+        (
+            LOOP,
+            "POST",
+            "/sparql",
+            "Content-Type: application/sparql-query\r\nContent-Length: 17\r\n\r\nSELECT * WHERE {}",
+        ),
+        (LOOP, "OPTIONS", "/sparql", ""),
+        (LOOP, "GET", "/browse/urn:hello", ""),
+        (LOOP, "GET", "/meta/urn:hello", ""),
+        (LOOP, "OPTIONS", "/meta/urn:hello", ""),
+        (LOOP, "GET", "/k/source%20urn:hello", ""),
+        (
+            LOOP,
+            "POST",
+            "/k/sink%20urn:iki:annotation",
+            "Content-Length: 0\r\n",
+        ),
+        (LOOP, "OPTIONS", "/k/source%20urn:hello", ""),
+        (LOOP, "GET", "/urn:hello", ""),
+        (LOOP, "HEAD", "/urn:hello", ""),
+        (LOOP, "GET", "/urn:pure", ""),
+        (LOOP, "HEAD", "/urn:pure", ""),
+        (LOOP, "GET", "/urn:hello", "Accept: text/html\r\n"),
+        (LOOP, "GET", "/urn:hello?as=text/turtle", ""),
+        (LOOP, "GET", "/urn:missing", ""),
+        (LOOP, "GET", "/urn:gone", ""),
+        (LOOP, "GET", "/urn:denied", ""),
+        (LOOP, "GET", "/urn:asleep", ""),
+        (LOOP, "GET", "/urn:taken", ""),
+        (LOOP, "GET", "/urn:redirect", ""),
+        (LOOP, "GET", "/not-an-iri", ""),
+        (LOOP, "GET", "/http:example", ""),
+        (LOOP, "POST", "/urn:hello", "Content-Length: 0\r\n"),
+        (LOOP, "POST", "/urn:iki:annotation", "Content-Length: 0\r\n"),
+        (LOOP, "PUT", "/urn:hello", "Content-Length: 0\r\n"),
+        (LOOP, "DELETE", "/urn:hello", ""),
+        (LOOP, "GET", "/urn:hello", "Host: evil.example\r\n"),
+        (
+            LOOP,
+            "POST",
+            "/urn:iki:annotation",
+            "Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n",
+        ),
+        // The library's behaviors, one probe each (see the doc comment for which differ).
+        (
+            LOOP,
             "GET",
             "/urn:hello",
             "Accept: text/html;q=0.1, text/turtle;q=0.9\r\n",
         ),
-        ("GET", "/urn:hello", "Accept: image/png\r\n"),
-        ("GET", "/urn:hello", "If-Match: \"nope\"\r\n"),
-        ("OPTIONS", "/urn:hello", ""),
-        ("GET", "/urn:hello", "Origin: https://other.example\r\n"),
-        ("GET", "/urn:hello", "Range: bytes=0-1\r\n"),
-        ("GET", "/urn:missing", "Accept: text/html\r\n"),
+        (LOOP, "GET", "/urn:hello", "Accept: image/png\r\n"),
+        (LOOP, "GET", "/urn:hello", "If-Match: \"nope\"\r\n"),
+        (
+            LOOP,
+            "POST",
+            "/urn:iki:annotation:abc",
+            "If-Match: \"nope\"\r\nContent-Length: 0\r\n",
+        ),
+        (LOOP, "OPTIONS", "/urn:hello", ""),
+        (
+            LOOP,
+            "GET",
+            "/urn:hello",
+            "Origin: https://other.example\r\n",
+        ),
+        (LOOP, "GET", "/urn:hello", "Range: bytes=0-1\r\n"),
+        (LOOP, "GET", "/urn:missing", "Accept: text/html\r\n"),
+        // The non-loopback bind: read-only under a ceiling.
+        (LAN, "GET", "/urn:hello", ""),
+        (LAN, "POST", "/urn:iki:annotation", "Content-Length: 0\r\n"),
+        (LAN, "OPTIONS", "/urn:hello", ""),
+        (LAN, "OPTIONS", "/", ""),
     ];
+    let page = ikigai_web::HTML_DOOR_CSP.to_string();
+    let sandbox = ikigai_web_server::serve::relayed_csp();
     let mut seen = Vec::new();
-    for (method, target, extra) in probes {
+    for (lan, method, target, extra) in probes {
         let host = if extra.starts_with("Host:") {
             ""
         } else {
             "Host: localhost\r\n"
         };
-        let (status, headers, _) = roundtrip(&format!(
-            "{method} {target} HTTP/1.1\r\n{host}{extra}Connection: close\r\n\r\n"
-        ));
+        // A probe with a body carries it after its own blank line; the rest end the head here.
+        let request = if extra.contains("\r\n\r\n") {
+            format!("{method} {target} HTTP/1.1\r\n{host}Connection: close\r\n{extra}")
+        } else {
+            format!("{method} {target} HTTP/1.1\r\n{host}{extra}Connection: close\r\n\r\n")
+        };
+        let addr = if *lan { readonly_addr() } else { server_addr() };
+        let (status, headers, _) = roundtrip_at(addr, &request);
         let mut shown: Vec<String> = headers
             .iter()
-            .filter(|(k, _)| !DOOR_HEADERS.contains(&k.as_str()) || seen.is_empty())
-            .filter(|(k, _)| k != "content-length")
+            .filter(|(k, _)| {
+                k == "content-security-policy"
+                    || (k == "content-length" && *method == "HEAD")
+                    || !DOOR_HEADERS.contains(&k.as_str())
+                    || seen.is_empty()
+            })
+            .filter(|(k, _)| k != "content-length" || *method == "HEAD")
             .map(|(k, v)| match k.as_str() {
                 // A content hash: present or not is the answer, the value is the bytes'.
                 "etag" => format!("{k}: \"b3:…\""),
+                "content-security-policy" if *v == page => format!("{k}: page"),
+                "content-security-policy" if *v == sandbox => format!("{k}: sandbox"),
                 _ => format!("{k}: {v}"),
             })
             .collect();
         shown.sort();
-        let request_headers = extra.trim_end().replace("\r\n", ", ");
+        let head = extra.split("\r\n\r\n").next().unwrap_or("");
+        let request_headers = head.trim_end().replace("\r\n", ", ");
+        let fixture = if *lan { "lan" } else { "loop" };
         seen.push(format!(
-            "{method} {target} [{request_headers}] => {status} | {}",
+            "[{fixture}] {method} {target} [{request_headers}] => {status} | {}",
             shown.join("; ")
         ));
     }
@@ -1559,7 +1651,8 @@ fn every_route_answers_as_recorded() {
     assert_eq!(got, RECORDED.trim(), "\n--- got ---\n{got}\n");
 }
 
-/// The headers every answer carries, shown on the first recorded line only.
+/// The headers every answer carries, shown on the first recorded line only
+/// (`Content-Security-Policy` excepted, see above).
 const DOOR_HEADERS: &[&str] = &[
     "content-security-policy",
     "x-content-type-options",
@@ -1570,39 +1663,57 @@ const DOOR_HEADERS: &[&str] = &[
 ];
 
 const RECORDED: &str = r#"
-GET / [] => 200 | cache-control: no-store; connection: close; content-security-policy: default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; content-type: text/html; charset=utf-8; cross-origin-opener-policy: same-origin; referrer-policy: no-referrer; x-content-type-options: nosniff
-HEAD / [] => 200 | cache-control: no-store; content-type: text/html; charset=utf-8
-GET /htmx.min.js [] => 200 | cache-control: public, max-age=86400; content-type: text/javascript; charset=utf-8
-GET /browse.css [] => 200 | cache-control: public, no-cache; content-type: text/css; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /shell.js [] => 200 | cache-control: public, no-cache; content-type: text/javascript; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /sparql.css [] => 200 | cache-control: public, no-cache; content-type: text/css; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /sparql.js [] => 200 | cache-control: public, no-cache; content-type: text/javascript; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /sparql [Accept: text/html] => 200 | cache-control: no-store; content-type: text/html; charset=utf-8
-GET /sparql?query=SELECT%20*%20WHERE%20%7B%7D [] => 200 | cache-control: no-store; content-type: application/sparql-results+json; etag: "b3:…"; vary: Accept
-GET /browse/urn:hello [] => 200 | cache-control: no-store; content-type: text/html; charset=utf-8
-GET /meta/urn:hello [] => 200 | cache-control: public, no-cache; content-type: text/turtle; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /urn:hello [] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
-HEAD /urn:hello [] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8
-GET /urn:hello [Accept: text/html] => 200 | cache-control: no-store; content-type: text/html; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /urn:hello?as=text/turtle [] => 200 | cache-control: no-store; content-type: text/turtle; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /urn:missing [] => 404 | cache-control: no-store; content-type: text/plain; charset=utf-8
-GET /urn:gone [] => 410 | cache-control: no-store; content-type: text/plain; charset=utf-8
-GET /urn:denied [] => 403 | cache-control: no-store; content-type: text/plain; charset=utf-8
-GET /urn:asleep [] => 503 | cache-control: no-store; content-type: text/plain; charset=utf-8
-GET /urn:taken [] => 409 | cache-control: no-store; content-type: text/plain; charset=utf-8
-GET /urn:redirect [] => 303 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; location: https://example.org/caf%C3%A9?q=hello%20world; vary: Accept
-GET /not-an-iri [] => 404 | cache-control: no-store; content-type: text/plain; charset=utf-8
-GET /http:example [] => 404 | cache-control: no-store; content-type: text/plain; charset=utf-8
-POST /urn:hello [Content-Length: 0] => 405 | allow: GET, HEAD; cache-control: no-store; content-type: text/plain; charset=utf-8
-POST /urn:iki:annotation [Content-Length: 0] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8
-PUT /urn:hello [Content-Length: 0] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-type: text/plain; charset=utf-8
-DELETE /urn:hello [] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-type: text/plain; charset=utf-8
-GET /urn:hello [Host: evil.example] => 421 | cache-control: no-store; content-type: text/plain; charset=utf-8
-GET /urn:hello [Accept: text/html;q=0.1, text/turtle;q=0.9] => 200 | cache-control: no-store; content-type: text/html; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /urn:hello [Accept: image/png] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /urn:hello [If-Match: "nope"] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
-OPTIONS /urn:hello [] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-type: text/plain; charset=utf-8
-GET /urn:hello [Origin: https://other.example] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /urn:hello [Range: bytes=0-1] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
-GET /urn:missing [Accept: text/html] => 404 | cache-control: no-store; content-type: text/plain; charset=utf-8
+[loop] GET / [] => 200 | cache-control: no-store; connection: close; content-security-policy: page; content-type: text/html; charset=utf-8; cross-origin-opener-policy: same-origin; referrer-policy: no-referrer; x-content-type-options: nosniff
+[loop] HEAD / [] => 200 | cache-control: no-store; content-length: 4389; content-security-policy: page; content-type: text/html; charset=utf-8
+[loop] OPTIONS / [] => 200 | cache-control: no-store; content-security-policy: page; content-type: text/html; charset=utf-8
+[loop] GET /htmx.min.js [] => 200 | cache-control: public, max-age=86400; content-security-policy: sandbox; content-type: text/javascript; charset=utf-8
+[loop] GET /browse.css [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/css; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] GET /shell.js [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/javascript; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] GET /sparql.css [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/css; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] GET /sparql.js [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/javascript; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] DELETE /sparql.js [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/javascript; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] GET /sparql [Accept: text/html] => 200 | cache-control: no-store; content-security-policy: page; content-type: text/html; charset=utf-8
+[loop] GET /sparql?query=SELECT%20*%20WHERE%20%7B%7D [] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: application/sparql-results+json; etag: "b3:…"; vary: Accept
+[loop] GET /sparql?query=nonsense [Accept: text/html] => 200 | cache-control: no-store; content-security-policy: page; content-type: text/html; charset=utf-8
+[loop] GET /sparql?query=nonsense [] => 400 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] POST /sparql [Content-Type: application/sparql-query, Content-Length: 17] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: application/sparql-results+json; etag: "b3:…"; vary: Accept
+[loop] OPTIONS /sparql [] => 405 | allow: GET, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /browse/urn:hello [] => 200 | cache-control: no-store; content-security-policy: page; content-type: text/html; charset=utf-8
+[loop] GET /meta/urn:hello [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/turtle; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] OPTIONS /meta/urn:hello [] => 405 | allow: GET; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /k/source%20urn:hello [] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] POST /k/sink%20urn:iki:annotation [Content-Length: 0] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] OPTIONS /k/source%20urn:hello [] => 405 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:hello [] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] HEAD /urn:hello [] => 200 | cache-control: no-store; content-length: 0; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:pure [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] HEAD /urn:pure [] => 404 | cache-control: no-store; content-length: 0; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:hello [Accept: text/html] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/html; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] GET /urn:hello?as=text/turtle [] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/turtle; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] GET /urn:missing [] => 404 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:gone [] => 410 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:denied [] => 403 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:asleep [] => 503 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:taken [] => 409 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:redirect [] => 303 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; location: https://example.org/caf%C3%A9?q=hello%20world; vary: Accept
+[loop] GET /not-an-iri [] => 404 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /http:example [] => 404 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] POST /urn:hello [Content-Length: 0] => 405 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] POST /urn:iki:annotation [Content-Length: 0] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] PUT /urn:hello [Content-Length: 0] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] DELETE /urn:hello [] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:hello [Host: evil.example] => 421 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] POST /urn:iki:annotation [Transfer-Encoding: chunked] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:hello [Accept: text/html;q=0.1, text/turtle;q=0.9] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/html; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] GET /urn:hello [Accept: image/png] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] GET /urn:hello [If-Match: "nope"] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] POST /urn:iki:annotation:abc [If-Match: "nope", Content-Length: 0] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] OPTIONS /urn:hello [] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] GET /urn:hello [Origin: https://other.example] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] GET /urn:hello [Range: bytes=0-1] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] GET /urn:missing [Accept: text/html] => 404 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[lan] GET /urn:hello [] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+[lan] POST /urn:iki:annotation [Content-Length: 0] => 403 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[lan] OPTIONS /urn:hello [] => 403 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[lan] OPTIONS / [] => 403 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 "#;
