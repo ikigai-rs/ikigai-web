@@ -373,8 +373,8 @@ fn the_served_kernel_binds_nothing_of_its_own() {
 /// on a link `serve::index` emits itself, since the index lists every `kernel.entries()` row
 /// and kernel operations are rows.
 ///
-/// It survived because nothing here ever asked: the HTTP face maps GET to `Source` and HEAD
-/// to `Exists` and never issues `Verb::Meta`; `tests/http.rs` builds its kernels itself
+/// It survived because nothing here ever asked: the HTTP face then mapped GET to `Source` and HEAD
+/// to `Exists` and never issued `Verb::Meta`; `tests/http.rs` builds its kernels itself
 /// rather than through [`compose`], so the one function that had the defect was not under
 /// test; and `Kernel::describe()` reads `Endpoint::describe()` directly and needs no
 /// renderer, so every introspection path a test WOULD have reached for worked fine. The
