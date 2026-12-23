@@ -1471,3 +1471,138 @@ fn head_never_carries_a_body_on_any_route() {
         );
     }
 }
+
+/// Every route's answer today, status and headers, one line each (ledger #4224). The door this
+/// server writes is its own, not the `ikigai-web` library's (README, "Request handling: where
+/// this door differs from the library's"), and this table is what pins that: a change to any
+/// answer below, the library's door adopted or not, fails here and is listed in the CHANGELOG.
+/// The probes past the routes are the library behaviors the README names one by one: Accept
+/// q-values, an unsatisfiable Accept, `If-Match`, OPTIONS, a cross-origin read, Range and a
+/// browser asking for an error.
+///
+/// Each line is `METHOD target [request headers] => status | response headers`, the headers
+/// lowercased, sorted and joined by `; ` (the security headers every answer carries are left
+/// out after the first line that shows them, see [`DOOR_HEADERS`]). The body, its length and
+/// the ETag's value are not pinned: whether a validator is sent is.
+#[test]
+fn every_route_answers_as_recorded() {
+    let probes: &[(&str, &str, &str)] = &[
+        ("GET", "/", ""),
+        ("HEAD", "/", ""),
+        ("GET", "/htmx.min.js", ""),
+        ("GET", "/browse.css", ""),
+        ("GET", "/shell.js", ""),
+        ("GET", "/sparql.css", ""),
+        ("GET", "/sparql.js", ""),
+        ("GET", "/sparql", "Accept: text/html\r\n"),
+        ("GET", "/sparql?query=SELECT%20*%20WHERE%20%7B%7D", ""),
+        ("GET", "/browse/urn:hello", ""),
+        ("GET", "/meta/urn:hello", ""),
+        ("GET", "/urn:hello", ""),
+        ("HEAD", "/urn:hello", ""),
+        ("GET", "/urn:hello", "Accept: text/html\r\n"),
+        ("GET", "/urn:hello?as=text/turtle", ""),
+        ("GET", "/urn:missing", ""),
+        ("GET", "/urn:gone", ""),
+        ("GET", "/urn:denied", ""),
+        ("GET", "/urn:asleep", ""),
+        ("GET", "/urn:taken", ""),
+        ("GET", "/urn:redirect", ""),
+        ("GET", "/not-an-iri", ""),
+        ("GET", "/http:example", ""),
+        ("POST", "/urn:hello", "Content-Length: 0\r\n"),
+        ("POST", "/urn:iki:annotation", "Content-Length: 0\r\n"),
+        ("PUT", "/urn:hello", "Content-Length: 0\r\n"),
+        ("DELETE", "/urn:hello", ""),
+        ("GET", "/urn:hello", "Host: evil.example\r\n"),
+        // The library's behaviors, one probe each.
+        (
+            "GET",
+            "/urn:hello",
+            "Accept: text/html;q=0.1, text/turtle;q=0.9\r\n",
+        ),
+        ("GET", "/urn:hello", "Accept: image/png\r\n"),
+        ("GET", "/urn:hello", "If-Match: \"nope\"\r\n"),
+        ("OPTIONS", "/urn:hello", ""),
+        ("GET", "/urn:hello", "Origin: https://other.example\r\n"),
+        ("GET", "/urn:hello", "Range: bytes=0-1\r\n"),
+        ("GET", "/urn:missing", "Accept: text/html\r\n"),
+    ];
+    let mut seen = Vec::new();
+    for (method, target, extra) in probes {
+        let host = if extra.starts_with("Host:") {
+            ""
+        } else {
+            "Host: localhost\r\n"
+        };
+        let (status, headers, _) = roundtrip(&format!(
+            "{method} {target} HTTP/1.1\r\n{host}{extra}Connection: close\r\n\r\n"
+        ));
+        let mut shown: Vec<String> = headers
+            .iter()
+            .filter(|(k, _)| !DOOR_HEADERS.contains(&k.as_str()) || seen.is_empty())
+            .filter(|(k, _)| k != "content-length")
+            .map(|(k, v)| match k.as_str() {
+                // A content hash: present or not is the answer, the value is the bytes'.
+                "etag" => format!("{k}: \"b3:…\""),
+                _ => format!("{k}: {v}"),
+            })
+            .collect();
+        shown.sort();
+        let request_headers = extra.trim_end().replace("\r\n", ", ");
+        seen.push(format!(
+            "{method} {target} [{request_headers}] => {status} | {}",
+            shown.join("; ")
+        ));
+    }
+    let got = seen.join("\n");
+    assert_eq!(got, RECORDED.trim(), "\n--- got ---\n{got}\n");
+}
+
+/// The headers every answer carries, shown on the first recorded line only.
+const DOOR_HEADERS: &[&str] = &[
+    "content-security-policy",
+    "x-content-type-options",
+    "referrer-policy",
+    "cross-origin-opener-policy",
+    "content-length",
+    "connection",
+];
+
+const RECORDED: &str = r#"
+GET / [] => 200 | cache-control: no-store; connection: close; content-security-policy: default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; content-type: text/html; charset=utf-8; cross-origin-opener-policy: same-origin; referrer-policy: no-referrer; x-content-type-options: nosniff
+HEAD / [] => 200 | cache-control: no-store; content-type: text/html; charset=utf-8
+GET /htmx.min.js [] => 200 | cache-control: public, max-age=86400; content-type: text/javascript; charset=utf-8
+GET /browse.css [] => 200 | cache-control: public, no-cache; content-type: text/css; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /shell.js [] => 200 | cache-control: public, no-cache; content-type: text/javascript; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /sparql.css [] => 200 | cache-control: public, no-cache; content-type: text/css; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /sparql.js [] => 200 | cache-control: public, no-cache; content-type: text/javascript; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /sparql [Accept: text/html] => 200 | cache-control: no-store; content-type: text/html; charset=utf-8
+GET /sparql?query=SELECT%20*%20WHERE%20%7B%7D [] => 200 | cache-control: no-store; content-type: application/sparql-results+json; etag: "b3:…"; vary: Accept
+GET /browse/urn:hello [] => 200 | cache-control: no-store; content-type: text/html; charset=utf-8
+GET /meta/urn:hello [] => 200 | cache-control: public, no-cache; content-type: text/turtle; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /urn:hello [] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+HEAD /urn:hello [] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8
+GET /urn:hello [Accept: text/html] => 200 | cache-control: no-store; content-type: text/html; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /urn:hello?as=text/turtle [] => 200 | cache-control: no-store; content-type: text/turtle; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /urn:missing [] => 404 | cache-control: no-store; content-type: text/plain; charset=utf-8
+GET /urn:gone [] => 410 | cache-control: no-store; content-type: text/plain; charset=utf-8
+GET /urn:denied [] => 403 | cache-control: no-store; content-type: text/plain; charset=utf-8
+GET /urn:asleep [] => 503 | cache-control: no-store; content-type: text/plain; charset=utf-8
+GET /urn:taken [] => 409 | cache-control: no-store; content-type: text/plain; charset=utf-8
+GET /urn:redirect [] => 303 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; location: https://example.org/caf%C3%A9?q=hello%20world; vary: Accept
+GET /not-an-iri [] => 404 | cache-control: no-store; content-type: text/plain; charset=utf-8
+GET /http:example [] => 404 | cache-control: no-store; content-type: text/plain; charset=utf-8
+POST /urn:hello [Content-Length: 0] => 405 | allow: GET, HEAD; cache-control: no-store; content-type: text/plain; charset=utf-8
+POST /urn:iki:annotation [Content-Length: 0] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8
+PUT /urn:hello [Content-Length: 0] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-type: text/plain; charset=utf-8
+DELETE /urn:hello [] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-type: text/plain; charset=utf-8
+GET /urn:hello [Host: evil.example] => 421 | cache-control: no-store; content-type: text/plain; charset=utf-8
+GET /urn:hello [Accept: text/html;q=0.1, text/turtle;q=0.9] => 200 | cache-control: no-store; content-type: text/html; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /urn:hello [Accept: image/png] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /urn:hello [If-Match: "nope"] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+OPTIONS /urn:hello [] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-type: text/plain; charset=utf-8
+GET /urn:hello [Origin: https://other.example] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /urn:hello [Range: bytes=0-1] => 200 | cache-control: no-store; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
+GET /urn:missing [Accept: text/html] => 404 | cache-control: no-store; content-type: text/plain; charset=utf-8
+"#;

@@ -102,7 +102,12 @@ ikigai-vocab = "0.5.7"
 #
 # 2026-10-27 moved it to 0.2.0, its newest release and its first on core 0.2 (ledger
 # #2261, #2362). Still a CEILING: `^0.2.0` is `<0.3.0`.
-ikigai-web = "0.7.0"
+#
+# 2026-12-22 moved it to 0.8.1 (ledger #4224), which judges If-Match/If-None-Match against the
+# selected view. This crate still calls only OriginCheck, html_door and error_status, so no
+# answer here changed (`tests/http.rs` `every_route_answers_as_recorded`). The README's
+# "Request handling" section says why this server keeps its own door for now.
+ikigai-web = "0.8.1"
 # `ikigai_fn::html`: the ecosystem's one HTML escaper and URL-segment encoder (ledger
 # #1813, FND-H), in place of the private `html_escape` and `urlencode` this crate used to
 # carry. 0.5.0 is the first release with the `html` module. A CEILING: `^0.5.0` is `<0.6.0`.
