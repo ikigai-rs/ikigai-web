@@ -126,8 +126,8 @@ pub fn compose(lines: Vec<MountLine>) -> Result<Kernel, String> {
     // live daemon, on a link its own index page emits (`serve::index` lists
     // every `kernel.entries()` row, kernel operations included).
     //
-    // Nothing caught it because nothing here ever asked. The HTTP face maps GET
-    // to `Source` and HEAD to `Exists` and never issues `Verb::Meta`, the tests'
+    // Nothing caught it because nothing here ever asked. At the time the HTTP face mapped GET
+    // to `Source` and HEAD to `Exists` and never issued `Verb::Meta`, the tests'
     // kernels were built by the tests rather than by `compose`, and
     // `Kernel::describe()` reads `Endpoint::describe()` directly and needs no
     // renderer at all — so the catalog was the ONE reachable caller, and it is
