@@ -1485,8 +1485,9 @@ fn head_never_carries_a_body_on_any_route() {
 /// shown on the first line only (see [`DOOR_HEADERS`]), except `Content-Security-Policy`, which
 /// differs by route and is shown on every line, shortened to `page` (this server's own page
 /// policy) or `sandbox` (the relayed policy, the page policy plus `sandbox`). `Content-Length`
-/// is shown for HEAD only, where it says what a GET's body would be. The body and the ETag's
-/// value are not pinned: whether a validator is sent is.
+/// is shown for HEAD only, where it says what a GET's body would be, as `nonzero` unless it is
+/// `0`. The body, the ETag's value and a nonzero length's value are not pinned: whether a
+/// validator is sent, and whether a length is zero, are.
 ///
 /// ★ Several lines are KNOWN DEFECTS recorded as they are, not the intended answers:
 ///
@@ -1504,8 +1505,10 @@ fn head_never_carries_a_body_on_any_route() {
 /// checks `If-Match` on writes only), the cross-origin read (the library sends no CORS headers
 /// by default either) and `Range` on a small body (the library serves 206 only for a seekable
 /// streamed body with a known length and a strong tag). The probes that DO differ: the q-value
-/// `Accept` (the library would pick Turtle), `If-Match` on an annotation POST (the library would
-/// answer 412; here it is ignored and the write goes through), OPTIONS on a resource (the
+/// `Accept` (the library would pick Turtle), `If-Match` on an annotation POST (here it is
+/// ignored and the write goes through; with this fixture the library would answer 500, not 412,
+/// because the fixture's annotation Source fails with an endpoint error, and an annotation
+/// endpoint that can be read would give 412), OPTIONS on a resource (the
 /// library answers it), the browser's failed lookup (the library would answer an HTML page) and
 /// `HEAD /urn:pure` (the library's HEAD carries GET's status and headers).
 #[test]
@@ -1572,7 +1575,7 @@ fn every_route_answers_as_recorded() {
             LOOP,
             "POST",
             "/urn:iki:annotation",
-            "Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n",
+            "Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
         ),
         // The library's behaviors, one probe each (see the doc comment for which differ).
         (
@@ -1633,6 +1636,9 @@ fn every_route_answers_as_recorded() {
             .map(|(k, v)| match k.as_str() {
                 // A content hash: present or not is the answer, the value is the bytes'.
                 "etag" => format!("{k}: \"b3:…\""),
+                // A page's length moves with any edit to it: nonzero is the answer, the value
+                // is the page's. A zero length (HEAD on `/{iri}`, a known defect) is kept.
+                "content-length" if v != "0" => format!("{k}: nonzero"),
                 "content-security-policy" if *v == page => format!("{k}: page"),
                 "content-security-policy" if *v == sandbox => format!("{k}: sandbox"),
                 _ => format!("{k}: {v}"),
@@ -1664,7 +1670,7 @@ const DOOR_HEADERS: &[&str] = &[
 
 const RECORDED: &str = r#"
 [loop] GET / [] => 200 | cache-control: no-store; connection: close; content-security-policy: page; content-type: text/html; charset=utf-8; cross-origin-opener-policy: same-origin; referrer-policy: no-referrer; x-content-type-options: nosniff
-[loop] HEAD / [] => 200 | cache-control: no-store; content-length: 4389; content-security-policy: page; content-type: text/html; charset=utf-8
+[loop] HEAD / [] => 200 | cache-control: no-store; content-length: nonzero; content-security-policy: page; content-type: text/html; charset=utf-8
 [loop] OPTIONS / [] => 200 | cache-control: no-store; content-security-policy: page; content-type: text/html; charset=utf-8
 [loop] GET /htmx.min.js [] => 200 | cache-control: public, max-age=86400; content-security-policy: sandbox; content-type: text/javascript; charset=utf-8
 [loop] GET /browse.css [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/css; charset=utf-8; etag: "b3:…"; vary: Accept
