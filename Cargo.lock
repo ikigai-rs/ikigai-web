@@ -724,9 +724,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-web"
-version = "0.7.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e24845cb6d0649a595f9b7573c450bf4cc9e49a1f48a0212e67140ab7de01750"
+checksum = "44a555a62191f9b13a33a803b3196f104acb33a58e72e8c0f56aa0ae130b7f69"
 dependencies = [
  "blake3",
  "bytes",
