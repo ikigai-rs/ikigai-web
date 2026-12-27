@@ -237,6 +237,10 @@ fn roundtrip_at(
 ) -> (u16, Vec<(String, String)>, Vec<u8>) {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream.write_all(request.as_bytes()).unwrap();
+    read_response(stream)
+}
+
+fn read_response(mut stream: TcpStream) -> (u16, Vec<(String, String)>, Vec<u8>) {
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     let head_end = response
@@ -1929,6 +1933,103 @@ fn an_unreadable_or_conflicting_content_length_is_400_not_zero() {
 }
 
 #[test]
+fn a_large_chunked_post_gets_the_complete_refusal() {
+    let data = "x".repeat(256 * 1024);
+    let (status, _, body) = refusal(&format!(
+        "POST /sparql HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n\
+         {:x}\r\n{data}\r\n0\r\n\r\n",
+        data.len()
+    ));
+    assert_eq!(status, 411);
+    assert_eq!(body, "this server does not read a chunked body: send the body with Content-Length and no Transfer-Encoding\n");
+}
+
+#[test]
+fn a_large_fixed_length_post_gets_the_complete_refusal() {
+    let data = "x".repeat(1024 * 1024 + 1);
+    let (status, _, body) = refusal(&format!(
+        "POST /sparql HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{data}",
+        data.len()
+    ));
+    assert_eq!(status, 413);
+    assert_eq!(body, "malformed request\n");
+}
+
+#[test]
+fn a_silent_chunked_sender_is_closed_promptly() {
+    use std::time::Duration;
+    let mut stream = TcpStream::connect(server_addr()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .write_all(
+            b"POST /sparql HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\na\r\nx",
+        )
+        .unwrap();
+    let (status, _, _) = read_response(stream.try_clone().unwrap());
+    assert_eq!(status, 411);
+    // EOF only proves the server stopped writing. Stay silent past the drain
+    // budget, then probe for a full close. The first write can still succeed.
+    std::thread::sleep(Duration::from_secs(3));
+    for _ in 0..20 {
+        if stream.write_all(b"x").is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("server still accepts bytes after the drain budget");
+}
+
+#[test]
+fn malformed_header_lines_never_reach_the_sink() {
+    for line in [
+        "X: a\nTransfer-Encoding: chunked",
+        "X: a\rTransfer-Encoding: chunked",
+        "X: a\0Transfer-Encoding: chunked",
+        "Transfer-Encoding chunked",
+        ": chunked",
+        "Transfer-Encoding : chunked",
+        "Transfer-Encoding\t: chunked",
+        " Transfer-Encoding: chunked",
+        "\tTransfer-Encoding: chunked",
+    ] {
+        let (status, headers, body) = refusal(&format!(
+            "POST /urn:iki:annotation:abc HTTP/1.1\r\nHost: localhost\r\n{line}\r\n\r\na\r\na raw note\r\n0\r\n\r\n"
+        ));
+        assert!(!body.contains("content="), "{line:?}: the Sink ran: {body}");
+        assert_eq!(status, 400, "{line:?}: {body}");
+        assert_eq!(
+            header(&headers, "content-type"),
+            Some("text/plain; charset=utf-8")
+        );
+        assert_eq!(body, "malformed header line: send each header as Name: value on its own line with no whitespace before the colon\n", "{line:?}");
+    }
+}
+
+#[test]
+fn a_bare_line_break_in_the_request_line_cannot_hide_a_header() {
+    let (status, _, body) = refusal(
+        "POST /urn:iki:annotation:abc HTTP/1.1\nTransfer-Encoding: chunked\r\nHost: localhost\r\n\r\n0\r\n\r\n",
+    );
+    assert!(!body.contains("content="), "the Sink ran: {body}");
+    assert_eq!(status, 400);
+    assert!(body.contains("malformed header line"));
+}
+
+#[test]
+fn a_truncated_head_body_gets_only_response_headers() {
+    let mut stream = TcpStream::connect(server_addr()).unwrap();
+    stream
+        .write_all(b"HEAD /urn:hello HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nx")
+        .unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let (status, _, body) = read_response(stream);
+    assert_eq!(status, 400);
+    assert!(body.is_empty(), "{} bytes", body.len());
+}
+
+#[test]
 fn a_refused_head_still_carries_no_body() {
     let (status, headers, body) = roundtrip(
         "HEAD /urn:hello HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
@@ -1936,6 +2037,17 @@ fn a_refused_head_still_carries_no_body() {
     assert_eq!(status, 411);
     assert!(body.is_empty(), "{} bytes", body.len());
     assert_ne!(header(&headers, "content-length"), Some("0"));
+
+    let (status, _, body) =
+        roundtrip("HEAD /urn:hello HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2000000\r\n\r\n");
+    assert_eq!(status, 413);
+    assert!(body.is_empty(), "{} bytes", body.len());
+
+    let (status, _, body) = roundtrip(
+        "HEAD /urn:hello HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding chunked\r\n\r\n",
+    );
+    assert_eq!(status, 400);
+    assert!(body.is_empty(), "{} bytes", body.len());
 }
 
 #[test]

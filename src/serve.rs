@@ -332,24 +332,25 @@ fn origin_refusal(origins: &OriginCheck, req: &HttpRequest) -> Option<ikigai_web
 /// One connection: read a request (bounded, within a time budget), respond,
 /// close.
 async fn handle(face: Arc<Face>, mut stream: TcpStream) -> std::io::Result<()> {
-    let parsed = tokio::time::timeout(READ_BUDGET, read_request(&mut stream)).await;
-    let resp = match parsed {
-        Ok(Ok(mut req)) => {
-            // Run HEAD through the same dispatch and negotiation as GET, then omit content.
-            let head = req.method == "HEAD";
-            if head {
-                req.method = "GET".to_string();
-            }
-            let mut resp = respond(&face, req).await;
-            resp.suppress_body |= head;
-            resp
-        }
-        Ok(Err(refusal)) => {
+    // Keep the method available even if the read times out partway through the body.
+    let mut head = false;
+    let parsed = tokio::time::timeout(READ_BUDGET, read_request(&mut stream, &mut head))
+        .await
+        .unwrap_or_else(|_| Err(error_resp(408, "request read timed out")));
+    let mut req = match parsed {
+        Ok(req) => req,
+        Err(mut refusal) => {
+            refusal.suppress_body = head;
             write_response(&mut stream, refusal).await?;
             return linger(&mut stream).await;
         }
-        Err(_elapsed) => error_resp(408, "request read timed out"),
     };
+    // Run HEAD through the same dispatch and negotiation as GET, then omit content.
+    if head {
+        req.method = "GET".to_string();
+    }
+    let mut resp = respond(&face, req).await;
+    resp.suppress_body |= head;
     write_response(&mut stream, resp).await
 }
 
@@ -402,14 +403,9 @@ pub(crate) fn error_resp(status: u16, detail: &str) -> Resp {
 
 /// Read and parse one HTTP/1.1 request from the stream. `Err` is the refusal the request
 /// deserves; the connection is closed after it, as after every answer.
-async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, Resp> {
-    let malformed = |status: u16| error_resp(status, "malformed request");
-    let (mut req, mut body) = read_head(stream).await.map_err(malformed)?;
-    let content_length = body_length(&req.headers).map_err(|mut refusal| {
-        // A HEAD answer carries no body, refusals included.
-        refusal.suppress_body = req.method == "HEAD";
-        refusal
-    })?;
+async fn read_request(stream: &mut TcpStream, is_head: &mut bool) -> Result<HttpRequest, Resp> {
+    let (mut req, mut body) = read_head(stream, is_head).await?;
+    let content_length = body_length(&req.headers)?;
     if content_length > MAX_BODY {
         return Err(malformed(413));
     }
@@ -426,47 +422,66 @@ async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, Resp> {
     Ok(req)
 }
 
-/// Read the request line and headers. The request comes back with an empty body, beside the
-/// bytes already read past the head. `Err(status)` is the HTTP status the failure deserves.
-async fn read_head(stream: &mut TcpStream) -> Result<(HttpRequest, Vec<u8>), u16> {
+fn malformed(status: u16) -> Resp {
+    error_resp(status, "malformed request")
+}
+
+/// Read the request line and headers, keeping any bytes read past the head.
+async fn read_head(
+    stream: &mut TcpStream,
+    is_head: &mut bool,
+) -> Result<(HttpRequest, Vec<u8>), Resp> {
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let head_end = loop {
         if let Some(pos) = find_head_end(&buf) {
             break pos;
         }
         if buf.len() > MAX_HEAD {
-            return Err(431u16);
+            return Err(malformed(431));
         }
         let mut chunk = [0u8; 4096];
-        let n = stream.read(&mut chunk).await.map_err(|_| 400u16)?;
+        let n = stream.read(&mut chunk).await.map_err(|_| malformed(400))?;
         if n == 0 {
-            return Err(400u16);
+            return Err(malformed(400));
         }
         buf.extend_from_slice(&chunk[..n]);
+        *is_head = buf.starts_with(b"HEAD ");
     };
-    let head = std::str::from_utf8(&buf[..head_end]).map_err(|_| 400u16)?;
+    let head = std::str::from_utf8(&buf[..head_end]).map_err(|_| malformed(400))?;
     let mut lines = head.split("\r\n");
-    let request_line = lines.next().ok_or(400u16)?;
+    let request_line = lines.next().ok_or_else(|| malformed(400))?;
+    let bad_header = || {
+        error_resp(400, "malformed header line: send each header as Name: value on its own line with no whitespace before the colon")
+    };
+    if request_line.contains(['\r', '\n', '\0']) {
+        return Err(bad_header());
+    }
     let mut parts = request_line.split(' ');
-    let method = parts.next().ok_or(400u16)?.to_string();
-    let target = parts.next().ok_or(400u16)?;
+    let method = parts.next().ok_or_else(|| malformed(400))?.to_string();
+    let target = parts.next().ok_or_else(|| malformed(400))?;
     // The origin form only: a path. Every route below reads the IRI as the path after its
     // leading `/`, so a target without one (empty, `*`, an absolute URL, a bare `urn:…`) is
     // refused here rather than mapped to a name no path spelled.
     if !target.starts_with('/') {
-        return Err(400u16);
+        return Err(malformed(400));
     }
     let (raw_path, raw_query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (target, None),
     };
-    let path = percent_decode(raw_path, false).ok_or(400u16)?;
+    let path = percent_decode(raw_path, false).ok_or_else(|| malformed(400))?;
     let query = raw_query.map(parse_query).unwrap_or_default();
     let mut headers = Vec::new();
     for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        // Never skip a line or trim a field name: either can hide body framing.
+        let (name, value) = line.split_once(':').ok_or_else(bad_header)?;
+        if name.is_empty()
+            || name.contains(char::is_whitespace)
+            || line.contains(['\r', '\n', '\0'])
+        {
+            return Err(bad_header());
         }
+        headers.push((name.to_ascii_lowercase(), value.trim().to_string()));
     }
     let rest = buf[head_end + 4..].to_vec();
     Ok((
