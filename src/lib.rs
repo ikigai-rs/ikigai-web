@@ -82,8 +82,7 @@
 //! ## Verb map
 //!
 //! - `GET {uri}` → `Source`
-//! - `HEAD {uri}` → `Exists` (200 with no body when the resource reports
-//!   `true`, 404 when `false`)
+//! - `HEAD {uri}` → `Source`, with GET's status and headers but no body
 //! - `GET /meta/{uri}` → `Meta` — the endpoint's contract, read-only, under
 //!   the ceiling like every route (`Accept`/`?as=` pick the face)
 //! - `POST /urn:iki:annotation[:{id}]` → `Sink` — the ONE write route v1
@@ -152,8 +151,7 @@
 //!
 //! `Vary: Accept` rides along, because these faces really do serve different
 //! bytes per `Accept` and `content_id` hashes the repr type, so the tags
-//! already differ per face. `HEAD` is exempt: it maps to `Exists`, an existence
-//! probe with no representation to validate.
+//! already differ per face. `HEAD` carries the same validator as GET.
 
 mod accept;
 pub mod ceiling;

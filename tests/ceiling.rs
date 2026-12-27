@@ -408,7 +408,7 @@ fn no_route_header_or_parameter_reaches_past_the_ceiling() {
         );
     }
 
-    // HEAD → Exists, refused the same way (no body to inspect, so the status is the claim;
+    // HEAD → Source, refused the same way (no body to inspect, so the status is the claim;
     // root answers 200 here, see the control test).
     let (status, _) = roundtrip(
         face.addr,

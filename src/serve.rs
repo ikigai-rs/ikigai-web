@@ -332,12 +332,12 @@ fn origin_refusal(origins: &OriginCheck, req: &HttpRequest) -> Option<ikigai_web
 async fn handle(face: Arc<Face>, mut stream: TcpStream) -> std::io::Result<()> {
     let parsed = tokio::time::timeout(READ_BUDGET, read_request(&mut stream)).await;
     let resp = match parsed {
-        Ok(Ok(req)) => {
-            // RFC 9110 §9.3.2: no content in an answer to HEAD, whatever route answered it.
-            // The IRI route maps HEAD to Exists and is bodyless already; the index, the
-            // pages, the assets and every refusal answered HEAD with the body a GET gets.
-            // `Content-Length` still describes that body, as the RFC allows.
+        Ok(Ok(mut req)) => {
+            // Run HEAD through the same dispatch and negotiation as GET, then omit content.
             let head = req.method == "HEAD";
+            if head {
+                req.method = "GET".to_string();
+            }
             let mut resp = respond(&face, req).await;
             resp.suppress_body |= head;
             resp
@@ -785,7 +785,6 @@ async fn respond(face: &Face, req: HttpRequest) -> Resp {
     }
     match req.method.as_str() {
         "GET" => get(face, &req, target).await,
-        "HEAD" => head(face, target).await,
         "POST" => post(face, &req, target).await,
         _ => {
             let mut resp = error_resp(405, "method not supported");
@@ -818,7 +817,7 @@ async fn get(face: &Face, req: &HttpRequest, target: Iri) -> Resp {
 
 /// `GET /meta/{uri}` → `Meta`: the endpoint's own CONTRACT (its description,
 /// what it takes, answers and requires), never its data (ledger #222). `GET`
-/// maps to `Source` and `HEAD` to `Exists`, so without this route nothing at
+/// and `HEAD` map to `Source`, so without this route nothing at
 /// the edge reached `Meta`, and an endpoint could not describe itself here
 /// although the kernel renders one.
 ///
@@ -872,25 +871,6 @@ async fn meta(face: &Face, req: &HttpRequest, uri: &str) -> Resp {
         Ok(repr) => source_resp(req, repr),
         Err(e) => error_resp(status_of(&e), &e.to_string()),
     }
-}
-
-/// HEAD → Exists: 200 (no body) when the resource reports `true`, else 404.
-/// This is the ROC-honest map — an existence probe, not a body-less GET.
-async fn head(face: &Face, target: Iri) -> Resp {
-    let request = Request::new(Verb::Exists, target);
-    let mut resp = match face.issue(request).await {
-        Ok(repr) => {
-            if repr.bytes.trim_ascii() == b"true" {
-                error_resp(200, "")
-            } else {
-                error_resp(404, "")
-            }
-        }
-        Err(e) => error_resp(status_of(&e), ""),
-    };
-    resp.body.clear();
-    resp.suppress_body = true;
-    resp
 }
 
 /// POST → Sink, on the annotation family only. A form-encoded body maps to

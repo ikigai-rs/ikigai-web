@@ -437,7 +437,44 @@ fn the_k_adapter_revalidates_like_the_direct_route() {
 }
 
 #[test]
-fn head_maps_to_exists() {
+fn head_matches_get_headers_and_status() {
+    for (path, extra) in [
+        ("/urn:hello", "Accept: text/turtle\r\n"),
+        ("/urn:pure", ""),
+        ("/urn:missing", ""),
+        ("/meta/urn:hello", ""),
+        ("/k/source%20urn:hello", ""),
+        ("/sparql?query=SELECT%20*%20WHERE%20%7B%7D", ""),
+        ("/browse.css", ""),
+    ] {
+        let request =
+            |method| format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{extra}\r\n");
+        let (get_status, get_headers, get_body) = roundtrip(&request("GET"));
+        let (head_status, head_headers, head_body) = roundtrip(&request("HEAD"));
+        assert_eq!(head_status, get_status, "{path}");
+        assert_eq!(head_headers, get_headers, "{path}: headers");
+        assert!(!get_body.is_empty());
+        assert!(head_body.is_empty());
+    }
+}
+
+#[test]
+fn conditional_head_matches_conditional_get() {
+    let (_, headers, _) = get("/urn:pure");
+    let tag = header(&headers, "etag").unwrap();
+    let request = |method| {
+        format!("{method} /urn:pure HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: {tag}\r\n\r\n")
+    };
+    let (get_status, get_headers, get_body) = roundtrip(&request("GET"));
+    let (head_status, head_headers, head_body) = roundtrip(&request("HEAD"));
+    assert_eq!(get_status, 304);
+    assert_eq!(head_status, get_status);
+    assert_eq!(head_headers, get_headers);
+    assert!(get_body.is_empty() && head_body.is_empty());
+}
+
+#[test]
+fn head_reports_source_status_without_body() {
     let (status, _, body) = roundtrip("HEAD /urn:hello HTTP/1.1\r\nHost: localhost\r\n\r\n");
     assert_eq!(status, 200);
     assert!(body.is_empty());
@@ -1447,9 +1484,8 @@ fn typed_redirect_answers_its_status_and_uri_location() {
     }
 }
 
-/// RFC 9110 §9.3.2: a server MUST NOT send content in a response to HEAD. The
-/// IRI route maps HEAD to Exists and answers bodyless; every other route (the
-/// index, the pages, the assets, the refusals) must hold to the same framing.
+/// RFC 9110 §9.3.2: a server MUST NOT send content in a response to HEAD.
+/// All routes, including refusals, must hold to the same framing.
 #[test]
 fn head_never_carries_a_body_on_any_route() {
     for path in [
@@ -1493,9 +1529,6 @@ fn head_never_carries_a_body_on_any_route() {
 ///
 /// - `POST /urn:hello` answers `Allow: GET, HEAD` while PUT, DELETE and OPTIONS on the same
 ///   resource answer `Allow: GET, HEAD, POST`. The `Allow` values are hard-coded per branch.
-/// - `HEAD /urn:pure` is 404 while `GET /urn:pure` is 200: HEAD is `Exists`, and an endpoint
-///   that ignores the verb and answers its content (as browse's tree and file do) never says
-///   `true` (ledger #4225). The HEAD carries `text/plain` and `Content-Length: 0`, never GET's.
 /// - The chunked POST is admitted with its body dropped: `Transfer-Encoding` is not read.
 ///
 /// The probes past the routes stand for the library behaviors the README names. Some would get
@@ -1509,8 +1542,7 @@ fn head_never_carries_a_body_on_any_route() {
 /// ignored and the write goes through; with this fixture the library would answer 500, not 412,
 /// because the fixture's annotation Source fails with an endpoint error, and an annotation
 /// endpoint that can be read would give 412), OPTIONS on a resource (the
-/// library answers it), the browser's failed lookup (the library would answer an HTML page) and
-/// `HEAD /urn:pure` (the library's HEAD carries GET's status and headers).
+/// library answers it), and the browser's failed lookup (the library would answer an HTML page).
 #[test]
 fn every_route_answers_as_recorded() {
     const LOOP: bool = false;
@@ -1691,9 +1723,9 @@ const RECORDED: &str = r#"
 [loop] POST /k/sink%20urn:iki:annotation [Content-Length: 0] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] OPTIONS /k/source%20urn:hello [] => 405 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] GET /urn:hello [] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
-[loop] HEAD /urn:hello [] => 200 | cache-control: no-store; content-length: 0; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] HEAD /urn:hello [] => 200 | cache-control: no-store; content-length: nonzero; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /urn:pure [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
-[loop] HEAD /urn:pure [] => 404 | cache-control: no-store; content-length: 0; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] HEAD /urn:pure [] => 200 | cache-control: public, no-cache; content-length: nonzero; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /urn:hello [Accept: text/html] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/html; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /urn:hello?as=text/turtle [] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/turtle; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /urn:missing [] => 404 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
