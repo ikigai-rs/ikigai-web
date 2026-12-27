@@ -27,6 +27,8 @@ const MAX_HEAD: usize = 64 * 1024;
 const MAX_BODY: usize = 1024 * 1024;
 /// How long a connection may take to deliver its request.
 const READ_BUDGET: Duration = Duration::from_secs(30);
+/// How long a refused connection is drained before it closes (see [`linger`]).
+const LINGER: Duration = Duration::from_secs(2);
 
 /// What the bind address implies about who is on the other end — and therefore
 /// which surface this face offers.
@@ -342,7 +344,10 @@ async fn handle(face: Arc<Face>, mut stream: TcpStream) -> std::io::Result<()> {
             resp.suppress_body |= head;
             resp
         }
-        Ok(Err(status)) => error_resp(status, "malformed request"),
+        Ok(Err(refusal)) => {
+            write_response(&mut stream, refusal).await?;
+            return linger(&mut stream).await;
+        }
         Err(_elapsed) => error_resp(408, "request read timed out"),
     };
     write_response(&mut stream, resp).await
@@ -395,9 +400,35 @@ pub(crate) fn error_resp(status: u16, detail: &str) -> Resp {
     }
 }
 
-/// Read and parse one HTTP/1.1 request from the stream. `Err(status)` is the
-/// HTTP status the failure deserves.
-async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, u16> {
+/// Read and parse one HTTP/1.1 request from the stream. `Err` is the refusal the request
+/// deserves; the connection is closed after it, as after every answer.
+async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, Resp> {
+    let malformed = |status: u16| error_resp(status, "malformed request");
+    let (mut req, mut body) = read_head(stream).await.map_err(malformed)?;
+    let content_length = body_length(&req.headers).map_err(|mut refusal| {
+        // A HEAD answer carries no body, refusals included.
+        refusal.suppress_body = req.method == "HEAD";
+        refusal
+    })?;
+    if content_length > MAX_BODY {
+        return Err(malformed(413));
+    }
+    while body.len() < content_length {
+        let mut chunk = [0u8; 8192];
+        let n = stream.read(&mut chunk).await.map_err(|_| malformed(400))?;
+        if n == 0 {
+            return Err(malformed(400));
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(content_length);
+    req.body = body;
+    Ok(req)
+}
+
+/// Read the request line and headers. The request comes back with an empty body, beside the
+/// bytes already read past the head. `Err(status)` is the HTTP status the failure deserves.
+async fn read_head(stream: &mut TcpStream) -> Result<(HttpRequest, Vec<u8>), u16> {
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let head_end = loop {
         if let Some(pos) = find_head_end(&buf) {
@@ -437,31 +468,138 @@ async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, u16> {
             headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
         }
     }
-    let content_length: usize = headers
-        .iter()
-        .find(|(k, _)| k == "content-length")
-        .and_then(|(_, v)| v.parse().ok())
-        .unwrap_or(0);
-    if content_length > MAX_BODY {
-        return Err(413u16);
-    }
-    let mut body = buf[head_end + 4..].to_vec();
-    while body.len() < content_length {
-        let mut chunk = [0u8; 8192];
-        let n = stream.read(&mut chunk).await.map_err(|_| 400u16)?;
-        if n == 0 {
-            return Err(400u16);
+    let rest = buf[head_end + 4..].to_vec();
+    Ok((
+        HttpRequest {
+            method,
+            path,
+            query,
+            headers,
+            body: Vec::new(),
+        },
+        rest,
+    ))
+}
+
+/// The length of the request's body, or the refusal for a body this server cannot read
+/// (ledger #5228).
+///
+/// Only a `Content-Length` body is read. There is no chunked decoder here: that belongs in the
+/// shared library's intake, and until this server moves to it (README, "Request handling") a
+/// body framed by `Transfer-Encoding` is refused rather than dropped. The refusals follow RFC
+/// 9112 and each says what to send instead:
+///
+/// - `Transfer-Encoding` beside `Content-Length`: `400` (section 6.1). The two framings
+///   disagree on where the body ends, and an intermediary may have taken the other reading.
+/// - `Transfer-Encoding: chunked` alone: `411 Length Required` (section 6.3).
+/// - Chunked after another coding: `501 Not Implemented`, a coding not understood (section 6.1).
+/// - A final coding that is not chunked, or an empty one: `400`, the length cannot be
+///   determined (section 6.3).
+/// - A `Content-Length` that is not a decimal byte count, or values that differ across a
+///   list or repeated headers: `400` (section 6.3), never zero. Repeats of one value are that
+///   value (RFC 9110 section 8.6).
+///
+/// With neither header the body is empty, as section 6.3 says it is.
+fn body_length(headers: &[(String, String)]) -> Result<usize, Resp> {
+    let values = |name: &str| -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+            .collect()
+    };
+    let transfer = values("transfer-encoding");
+    let lengths = values("content-length");
+    if !transfer.is_empty() {
+        if !lengths.is_empty() {
+            return Err(error_resp(
+                400,
+                "this request has both Transfer-Encoding and Content-Length: send the body \
+                 with Content-Length only, not both",
+            ));
         }
-        body.extend_from_slice(&chunk[..n]);
+        let codings: Vec<String> = transfer
+            .iter()
+            .flat_map(|v| v.split(','))
+            .map(|c| {
+                c.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            })
+            .filter(|c| !c.is_empty())
+            .collect();
+        return Err(match codings.as_slice() {
+            [only] if only == "chunked" => error_resp(
+                411,
+                "this server does not read a chunked body: send the body with Content-Length \
+                 and no Transfer-Encoding",
+            ),
+            [.., last] if last == "chunked" => error_resp(
+                501,
+                "this server does not read a Transfer-Encoding: send the body unencoded, with \
+                 Content-Length and no Transfer-Encoding",
+            ),
+            _ => error_resp(
+                400,
+                "the body's length cannot be determined from this Transfer-Encoding: send the \
+                 body with Content-Length and no Transfer-Encoding",
+            ),
+        });
     }
-    body.truncate(content_length);
-    Ok(HttpRequest {
-        method,
-        path,
-        query,
-        headers,
-        body,
-    })
+    let mut length = None;
+    for item in lengths.iter().flat_map(|v| v.split(',')) {
+        let item = item.trim();
+        let parsed = if !item.is_empty() && item.bytes().all(|b| b.is_ascii_digit()) {
+            item.parse::<usize>().ok()
+        } else {
+            None
+        };
+        let Some(parsed) = parsed else {
+            return Err(error_resp(
+                400,
+                "unreadable Content-Length: send one Content-Length, the body's size in bytes \
+                 as a decimal number",
+            ));
+        };
+        if length.is_some_and(|seen| seen != parsed) {
+            return Err(error_resp(
+                400,
+                "the Content-Length values differ: send one Content-Length, the body's size in \
+                 bytes",
+            ));
+        }
+        length = Some(parsed);
+    }
+    if length.is_none() && !lengths.is_empty() {
+        return Err(error_resp(
+            400,
+            "unreadable Content-Length: send one Content-Length, the body's size in bytes as a \
+             decimal number",
+        ));
+    }
+    Ok(length.unwrap_or(0))
+}
+
+/// After a refusal sent before the body was read: stop writing, then read and discard what the
+/// client still sends (bounded in bytes and time) before closing. Closing a socket with unread
+/// bytes makes the kernel reset the connection, and a reset can destroy the refusal before the
+/// client reads it.
+async fn linger(stream: &mut TcpStream) -> std::io::Result<()> {
+    stream.shutdown().await?;
+    let drain = async {
+        let mut left = MAX_BODY;
+        let mut chunk = [0u8; 8192];
+        while left > 0 {
+            match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => left = left.saturating_sub(n),
+            }
+        }
+    };
+    let _ = tokio::time::timeout(LINGER, drain).await;
+    Ok(())
 }
 
 fn find_head_end(buf: &[u8]) -> Option<usize> {
@@ -1480,6 +1618,7 @@ fn reason(status: u16) -> &'static str {
         408 => "Request Timeout",
         409 => "Conflict",
         410 => "Gone",
+        411 => "Length Required",
         413 => "Payload Too Large",
         421 => "Misdirected Request",
         422 => "Unprocessable Content",
