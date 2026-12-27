@@ -237,6 +237,10 @@ fn roundtrip_at(
 ) -> (u16, Vec<(String, String)>, Vec<u8>) {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream.write_all(request.as_bytes()).unwrap();
+    read_response(stream)
+}
+
+fn read_response(mut stream: TcpStream) -> (u16, Vec<(String, String)>, Vec<u8>) {
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     let head_end = response
@@ -1529,7 +1533,11 @@ fn head_never_carries_a_body_on_any_route() {
 ///
 /// - `POST /urn:hello` answers `Allow: GET, HEAD` while PUT, DELETE and OPTIONS on the same
 ///   resource answer `Allow: GET, HEAD, POST`. The `Allow` values are hard-coded per branch.
-/// - The chunked POST is admitted with its body dropped: `Transfer-Encoding` is not read.
+///
+/// The request-intake probes record the refusals of a body this server cannot read (ledger
+/// #5228): a chunked body is `411`, `Transfer-Encoding` beside `Content-Length` and an
+/// unreadable or differing `Content-Length` are `400`. The library's intake (hyper) would read
+/// the chunked body.
 ///
 /// The probes past the routes stand for the library behaviors the README names. Some would get
 /// the SAME answer from the library's door at 0.8.1, so they show this server's behavior, not a
@@ -1608,6 +1616,30 @@ fn every_route_answers_as_recorded() {
             "POST",
             "/urn:iki:annotation",
             "Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
+        ),
+        (
+            LOOP,
+            "POST",
+            "/sparql",
+            "Content-Type: application/sparql-query\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nASK {}\r\n0\r\n\r\n",
+        ),
+        (
+            LOOP,
+            "POST",
+            "/urn:iki:annotation",
+            "Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
+        ),
+        (
+            LOOP,
+            "POST",
+            "/urn:iki:annotation",
+            "Content-Length: abc\r\n\r\nhi",
+        ),
+        (
+            LOOP,
+            "POST",
+            "/urn:iki:annotation",
+            "Content-Length: 2\r\nContent-Length: 3\r\n\r\nhi",
         ),
         // The library's behaviors, one probe each (see the doc comment for which differ).
         (
@@ -1741,7 +1773,11 @@ const RECORDED: &str = r#"
 [loop] PUT /urn:hello [Content-Length: 0] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] DELETE /urn:hello [] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] GET /urn:hello [Host: evil.example] => 421 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
-[loop] POST /urn:iki:annotation [Transfer-Encoding: chunked] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] POST /urn:iki:annotation [Transfer-Encoding: chunked] => 411 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] POST /sparql [Content-Type: application/sparql-query, Transfer-Encoding: chunked] => 411 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] POST /urn:iki:annotation [Content-Length: 2, Transfer-Encoding: chunked] => 400 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] POST /urn:iki:annotation [Content-Length: abc] => 400 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] POST /urn:iki:annotation [Content-Length: 2, Content-Length: 3] => 400 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] GET /urn:hello [Accept: text/html;q=0.1, text/turtle;q=0.9] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/html; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /urn:hello [Accept: image/png] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /urn:hello [If-Match: "nope"] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
@@ -1755,3 +1791,277 @@ const RECORDED: &str = r#"
 [lan] OPTIONS /urn:hello [] => 403 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [lan] OPTIONS / [] => 403 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 "#;
+
+// ─── Request bodies: only a `Content-Length` body is read (ledger #5228) ──────────────────────
+//
+// This server reads a body by `Content-Length` and has no chunked decoder (that belongs in the
+// shared library). A body framed any other way, or a length it cannot trust, is refused before
+// any route runs, so no body is ever dropped and the request answered as if it had none.
+
+/// Send `request` and return the answer, the body as text.
+fn refusal(request: &str) -> (u16, Vec<(String, String)>, String) {
+    let (status, headers, body) = roundtrip(request);
+    (status, headers, String::from_utf8(body).unwrap())
+}
+
+#[test]
+fn a_chunked_sparql_query_is_refused_not_read_as_empty() {
+    // With a length the query is read and answered.
+    let (status, _, body) = refusal(
+        "POST /sparql HTTP/1.1\r\nHost: localhost\r\n\
+         Content-Type: application/sparql-query\r\nContent-Length: 6\r\n\r\nASK {}",
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"form\":\"ask\""), "{body}");
+    // Chunked, the same query must not be answered as a request with no query.
+    let (status, headers, body) = refusal(
+        "POST /sparql HTTP/1.1\r\nHost: localhost\r\n\
+         Content-Type: application/sparql-query\r\nTransfer-Encoding: chunked\r\n\r\n\
+         6\r\nASK {}\r\n0\r\n\r\n",
+    );
+    assert_eq!(status, 411, "{body}");
+    assert!(
+        body.contains("Content-Length"),
+        "the refusal names the fix: {body}"
+    );
+    assert_eq!(header(&headers, "connection"), Some("close"));
+}
+
+#[test]
+fn a_chunked_annotation_never_reaches_the_sink() {
+    let (status, _, body) = refusal(
+        "POST /urn:iki:annotation:abc?target=urn:repo:x:file:a.rs HTTP/1.1\r\nHost: localhost\r\n\
+         Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n\
+         a\r\na raw note\r\n0\r\n\r\n",
+    );
+    // The fixture Sink echoes what it was given: a `content=` in the answer is a write.
+    assert!(!body.contains("content="), "the Sink ran: {body}");
+    assert_eq!(status, 411, "{body}");
+    assert!(
+        body.contains("Content-Length"),
+        "the refusal names the fix: {body}"
+    );
+}
+
+#[test]
+fn transfer_codings_this_server_cannot_read_are_refused_by_rfc_9112() {
+    // Chunked is the final coding but another comes before it: not understood (section 6.1).
+    let (status, headers, body) = refusal(
+        "POST /urn:iki:annotation HTTP/1.1\r\nHost: localhost\r\n\
+         Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+    );
+    assert_eq!(status, 501, "{body}");
+    assert!(
+        body.contains("Content-Length"),
+        "the refusal names the fix: {body}"
+    );
+    assert_eq!(header(&headers, "connection"), Some("close"));
+    // Chunked is not the final coding: the length cannot be known at all (section 6.3).
+    let (status, _, body) = refusal(
+        "POST /urn:iki:annotation HTTP/1.1\r\nHost: localhost\r\n\
+         Transfer-Encoding: gzip\r\n\r\nxx",
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.contains("Content-Length"),
+        "the refusal names the fix: {body}"
+    );
+    // The header spread over two lines is one list, chunked last.
+    let (status, _, body) = refusal(
+        "POST /urn:iki:annotation HTTP/1.1\r\nHost: localhost\r\n\
+         Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    );
+    assert_eq!(status, 501, "{body}");
+    // An empty value is still a Transfer-Encoding this server did not read.
+    let (status, _, body) = refusal(
+        "POST /urn:iki:annotation HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding:\r\n\r\n",
+    );
+    assert_eq!(status, 400, "{body}");
+}
+
+#[test]
+fn transfer_encoding_beside_content_length_is_refused_and_closed() {
+    // Section 6.1: the two framings disagree about where the body ends; either reading could
+    // be the one a proxy in front made, so neither is taken.
+    let mut stream = TcpStream::connect(server_addr()).unwrap();
+    stream
+        .write_all(
+            b"POST /urn:iki:annotation HTTP/1.1\r\nHost: localhost\r\n\
+              Content-Type: text/plain\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n\
+              4\r\nnote\r\n0\r\n\r\n",
+        )
+        .unwrap();
+    let mut response = Vec::new();
+    // `read_to_end` returns only when the server closes the connection.
+    stream.read_to_end(&mut response).unwrap();
+    let text = String::from_utf8(response).unwrap();
+    assert!(text.starts_with("HTTP/1.1 400 "), "{text}");
+    assert!(text.contains("\r\nConnection: close\r\n"), "{text}");
+    assert!(!text.contains("content="), "the Sink ran: {text}");
+    assert!(
+        text.contains("not both"),
+        "the refusal names the fix: {text}"
+    );
+}
+
+#[test]
+fn an_unreadable_or_conflicting_content_length_is_400_not_zero() {
+    for length in [
+        "Content-Length: abc\r\n",
+        "Content-Length: -1\r\n",
+        "Content-Length: +4\r\n",
+        "Content-Length: 4 4\r\n",
+        "Content-Length:\r\n",
+        "Content-Length: 99999999999999999999999999\r\n",
+        "Content-Length: 4\r\nContent-Length: 5\r\n",
+        "Content-Length: 4, 5\r\n",
+    ] {
+        let (status, _, body) = refusal(&format!(
+            "POST /urn:iki:annotation HTTP/1.1\r\nHost: localhost\r\n\
+             Content-Type: text/plain\r\n{length}\r\nnote!"
+        ));
+        assert_eq!(status, 400, "{length:?}: {body}");
+        assert!(
+            !body.contains("content="),
+            "{length:?}: the Sink ran: {body}"
+        );
+        assert!(
+            body.contains("Content-Length"),
+            "{length:?}: no fix named: {body}"
+        );
+    }
+}
+
+#[test]
+fn a_large_chunked_post_gets_the_complete_refusal() {
+    let data = "x".repeat(256 * 1024);
+    let (status, _, body) = refusal(&format!(
+        "POST /sparql HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n\
+         {:x}\r\n{data}\r\n0\r\n\r\n",
+        data.len()
+    ));
+    assert_eq!(status, 411);
+    assert_eq!(body, "this server does not read a chunked body: send the body with Content-Length and no Transfer-Encoding\n");
+}
+
+#[test]
+fn a_large_fixed_length_post_gets_the_complete_refusal() {
+    let data = "x".repeat(1024 * 1024 + 1);
+    let (status, _, body) = refusal(&format!(
+        "POST /sparql HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{data}",
+        data.len()
+    ));
+    assert_eq!(status, 413);
+    assert_eq!(body, "malformed request\n");
+}
+
+#[test]
+fn a_silent_chunked_sender_is_closed_promptly() {
+    use std::time::Duration;
+    let mut stream = TcpStream::connect(server_addr()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .write_all(
+            b"POST /sparql HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\na\r\nx",
+        )
+        .unwrap();
+    let (status, _, _) = read_response(stream.try_clone().unwrap());
+    assert_eq!(status, 411);
+    // EOF only proves the server stopped writing. Stay silent past the drain
+    // budget, then probe for a full close. The first write can still succeed.
+    std::thread::sleep(Duration::from_secs(3));
+    for _ in 0..20 {
+        if stream.write_all(b"x").is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("server still accepts bytes after the drain budget");
+}
+
+#[test]
+fn malformed_header_lines_never_reach_the_sink() {
+    for line in [
+        "X: a\nTransfer-Encoding: chunked",
+        "X: a\rTransfer-Encoding: chunked",
+        "X: a\0Transfer-Encoding: chunked",
+        "Transfer-Encoding chunked",
+        ": chunked",
+        "Transfer-Encoding : chunked",
+        "Transfer-Encoding\t: chunked",
+        " Transfer-Encoding: chunked",
+        "\tTransfer-Encoding: chunked",
+    ] {
+        let (status, headers, body) = refusal(&format!(
+            "POST /urn:iki:annotation:abc HTTP/1.1\r\nHost: localhost\r\n{line}\r\n\r\na\r\na raw note\r\n0\r\n\r\n"
+        ));
+        assert!(!body.contains("content="), "{line:?}: the Sink ran: {body}");
+        assert_eq!(status, 400, "{line:?}: {body}");
+        assert_eq!(
+            header(&headers, "content-type"),
+            Some("text/plain; charset=utf-8")
+        );
+        assert_eq!(body, "malformed header line: send each header as Name: value on its own line with no whitespace before the colon\n", "{line:?}");
+    }
+}
+
+#[test]
+fn a_bare_line_break_in_the_request_line_cannot_hide_a_header() {
+    let (status, _, body) = refusal(
+        "POST /urn:iki:annotation:abc HTTP/1.1\nTransfer-Encoding: chunked\r\nHost: localhost\r\n\r\n0\r\n\r\n",
+    );
+    assert!(!body.contains("content="), "the Sink ran: {body}");
+    assert_eq!(status, 400);
+    assert!(body.contains("malformed header line"));
+}
+
+#[test]
+fn a_truncated_head_body_gets_only_response_headers() {
+    let mut stream = TcpStream::connect(server_addr()).unwrap();
+    stream
+        .write_all(b"HEAD /urn:hello HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nx")
+        .unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let (status, _, body) = read_response(stream);
+    assert_eq!(status, 400);
+    assert!(body.is_empty(), "{} bytes", body.len());
+}
+
+#[test]
+fn a_refused_head_still_carries_no_body() {
+    let (status, headers, body) = roundtrip(
+        "HEAD /urn:hello HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    );
+    assert_eq!(status, 411);
+    assert!(body.is_empty(), "{} bytes", body.len());
+    assert_ne!(header(&headers, "content-length"), Some("0"));
+
+    let (status, _, body) =
+        roundtrip("HEAD /urn:hello HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2000000\r\n\r\n");
+    assert_eq!(status, 413);
+    assert!(body.is_empty(), "{} bytes", body.len());
+
+    let (status, _, body) = roundtrip(
+        "HEAD /urn:hello HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding chunked\r\n\r\n",
+    );
+    assert_eq!(status, 400);
+    assert!(body.is_empty(), "{} bytes", body.len());
+}
+
+#[test]
+fn a_repeated_identical_content_length_is_one_length() {
+    // RFC 9110 section 8.6 lets a recipient take a list of one repeated value as that value.
+    for length in [
+        "Content-Length: 4\r\nContent-Length: 4\r\n",
+        "Content-Length: 4, 4\r\n",
+    ] {
+        let (status, _, body) = refusal(&format!(
+            "POST /urn:iki:annotation:abc HTTP/1.1\r\nHost: localhost\r\n\
+             Content-Type: text/plain\r\n{length}\r\nnote"
+        ));
+        assert_eq!(status, 200, "{length:?}: {body}");
+        assert!(body.contains("content=note"), "{length:?}: {body}");
+    }
+}
