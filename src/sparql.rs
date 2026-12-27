@@ -42,12 +42,6 @@ use crate::serve::{error_resp, page_resp, source_resp, status_of, Face, HttpRequ
 /// form body (`query=` field) or a raw body (`application/sparql-query`, or
 /// any non-form body — the bytes ARE the query).
 pub(crate) async fn respond(face: &Face, req: &HttpRequest) -> Resp {
-    if req.method != "GET" && req.method != "POST" {
-        let mut resp = error_resp(405, "the /sparql face speaks GET and POST");
-        resp.headers
-            .push(("Allow".to_string(), "GET, POST".to_string()));
-        return resp;
-    }
     let mut args: Vec<(String, String)> = req.query.clone();
     if req.method == "POST" {
         let content_type_hdr = req.header("content-type").unwrap_or("");

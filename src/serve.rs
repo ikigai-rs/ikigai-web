@@ -861,8 +861,66 @@ fn post_allowed(uri: &str) -> bool {
         })
 }
 
+/// Methods exposed by this address, before the kernel resolves it.
+/// HEAD follows GET dispatch; the read-only posture removes writes except queries.
+#[derive(Clone, Copy)]
+struct Methods {
+    read: bool,
+    post: bool,
+}
+
+impl Methods {
+    fn for_path(path: &str, posture: Posture) -> Self {
+        let (read, mut post) = if path == "/sparql" {
+            (true, true)
+        } else if let Some(command) = path.strip_prefix("/k/") {
+            let mut words = command.split_whitespace();
+            match (words.next(), words.next()) {
+                (Some("source"), Some(_)) => (true, false),
+                (Some("sink"), Some(uri)) => (false, post_allowed(uri)),
+                _ => (false, false),
+            }
+        } else if path.starts_with("/urn:") {
+            (true, post_allowed(&path[1..]))
+        } else {
+            (true, false)
+        };
+        if posture == Posture::ReadOnly && path != "/sparql" {
+            post = false;
+        }
+        Self { read, post }
+    }
+
+    fn accepts(self, method: &str) -> bool {
+        (self.read && (method == "GET" || method == "HEAD")) || (self.post && method == "POST")
+    }
+
+    fn allow(self) -> &'static str {
+        match (self.read, self.post) {
+            (true, true) => "GET, HEAD, POST",
+            (true, false) => "GET, HEAD",
+            (false, true) => "POST",
+            (false, false) => "",
+        }
+    }
+}
+
 /// Dispatch one parsed request against the kernel.
 async fn respond(face: &Face, req: HttpRequest) -> Resp {
+    let methods = Methods::for_path(&req.path, face.posture);
+    let mut response = dispatch(face, req, methods).await;
+    if response.status == 405 {
+        response
+            .headers
+            .retain(|(name, _)| !name.eq_ignore_ascii_case("allow"));
+        response
+            .headers
+            .push(("Allow".to_string(), methods.allow().to_string()));
+    }
+    response
+}
+
+async fn dispatch(face: &Face, req: HttpRequest, methods: Methods) -> Resp {
     let posture = face.posture;
     // The name gate — first, before any route: on loopback every request is issued as root,
     // so a request must be addressed to this door by one of its own names ([`host_refusal`]).
@@ -884,7 +942,7 @@ async fn respond(face: &Face, req: HttpRequest) -> Resp {
              is disabled (GET/HEAD, plus /sparql queries)",
         );
         resp.headers
-            .push(("Allow".to_string(), "GET, HEAD".to_string()));
+            .push(("Allow".to_string(), methods.allow().to_string()));
         return resp;
     }
     // The origin gate — the second choke point, also before any route: a write another
@@ -893,6 +951,29 @@ async fn respond(face: &Face, req: HttpRequest) -> Resp {
     // request reaches as root there.
     if let Some(refusal) = origin_refusal(&face.origins, &req) {
         return error_resp(refusal.status, &refusal.reason);
+    }
+    // Unknown non-URN paths and malformed adapter commands retain their normal
+    // 404/400 responses. All recognized addresses use the same method policy.
+    let adapter_complete = req
+        .path
+        .strip_prefix("/k/")
+        .is_none_or(|command| command.split_whitespace().nth(1).is_some());
+    let recognized = req.path == "/"
+        || [
+            "/htmx.min.js",
+            "/browse.css",
+            "/shell.js",
+            "/sparql.css",
+            "/sparql.js",
+            "/sparql",
+        ]
+        .contains(&req.path.as_str())
+        || req.path.starts_with("/browse/")
+        || req.path.starts_with("/meta/")
+        || (req.path.starts_with("/k/") && adapter_complete)
+        || req.path.starts_with("/urn:");
+    if recognized && !methods.accepts(&req.method) {
+        return error_resp(405, "method not supported");
     }
     if req.path == "/" {
         return index(face).await;
@@ -939,12 +1020,7 @@ async fn respond(face: &Face, req: HttpRequest) -> Resp {
     match req.method.as_str() {
         "GET" => get(face, &req, target).await,
         "POST" => post(face, &req, target).await,
-        _ => {
-            let mut resp = error_resp(405, "method not supported");
-            resp.headers
-                .push(("Allow".to_string(), "GET, HEAD, POST".to_string()));
-            resp
-        }
+        _ => unreachable!("method policy rejects unsupported methods"),
     }
 }
 
@@ -988,11 +1064,6 @@ async fn get(face: &Face, req: &HttpRequest, target: Iri) -> Resp {
 /// for `text/plain`, the renderer's human face: no renderer emits HTML, and the
 /// canonical Turtle the kernel would fall back to downloads rather than shows.
 async fn meta(face: &Face, req: &HttpRequest, uri: &str) -> Resp {
-    if req.method != "GET" {
-        let mut resp = error_resp(405, "/meta/ is read-only: GET the contract");
-        resp.headers.push(("Allow".to_string(), "GET".to_string()));
-        return resp;
-    }
     let target = match Iri::parse(uri.to_string()) {
         Ok(target) if uri.starts_with("urn:") => target,
         _ => {
@@ -1031,16 +1102,6 @@ async fn meta(face: &Face, req: &HttpRequest, uri: &str) -> Resp {
 /// `content`, with its Content-Type surfaced as the `content-type` arg. Query
 /// args pass through too; body fields win on collision.
 async fn post(face: &Face, req: &HttpRequest, target: Iri) -> Resp {
-    let uri = target.as_str();
-    if !post_allowed(uri) {
-        let mut resp = error_resp(
-            405,
-            "v1 accepts POST only for annotation minting (/urn:iki:annotation…)",
-        );
-        resp.headers
-            .push(("Allow".to_string(), "GET, HEAD".to_string()));
-        return resp;
-    }
     let mut args: Vec<(String, Vec<u8>)> = req
         .query
         .iter()
@@ -1123,12 +1184,6 @@ async fn k_command(face: &Face, req: &HttpRequest, command: String) -> Resp {
             }
         }
         ("POST", "sink") => {
-            if !post_allowed(target.as_str()) {
-                return error_resp(
-                    405,
-                    "v1 accepts sink only for the annotation family (urn:iki:annotation…)",
-                );
-            }
             // The command's own k=v args, then the form fields (which win).
             let mut merged: Vec<(String, String)> = args;
             let content_type_hdr = req.header("content-type").unwrap_or("");
