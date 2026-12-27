@@ -611,9 +611,12 @@ fn the_legacy_annotation_spelling_is_refused_at_the_route() {
         assert_eq!(status, 405, "for {path}");
         let body = String::from_utf8(body).unwrap();
         assert!(!body.contains("body=note"), "for {path}, body was: {body}");
-        if !path.starts_with("/k/") {
-            assert_eq!(header(&headers, "allow"), Some("GET, HEAD"), "for {path}");
-        }
+        let allow = if path.starts_with("/k/") {
+            ""
+        } else {
+            "GET, HEAD"
+        };
+        assert_eq!(header(&headers, "allow"), Some(allow), "for {path}");
     }
 }
 
@@ -640,11 +643,73 @@ fn post_outside_the_annotation_family_is_refused() {
 }
 
 #[test]
+fn method_policy_is_consistent_over_sockets() {
+    for (addr, read_only) in [(server_addr(), false), (readonly_addr(), true)] {
+        for (path, allow) in [
+            ("/urn:hello", "GET, HEAD"),
+            ("/urn:iki:annotation", "GET, HEAD, POST"),
+            ("/k/source%20urn:hello", "GET, HEAD"),
+            ("/k/sink%20urn:iki:annotation", "POST"),
+            ("/sparql", "GET, HEAD, POST"),
+            ("/", "GET, HEAD"),
+            ("/sparql.js", "GET, HEAD"),
+            ("/meta/urn:hello", "GET, HEAD"),
+        ] {
+            for method in ["PUT", "DELETE", "OPTIONS"] {
+                let (status, headers, _) = roundtrip_at(
+                    addr,
+                    &format!(
+                        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n"
+                    ),
+                );
+                if read_only {
+                    assert_eq!(status, 403, "{method} {path}");
+                } else {
+                    assert_eq!(status, 405, "{method} {path}");
+                    assert_eq!(header(&headers, "allow"), Some(allow), "{method} {path}");
+                }
+            }
+        }
+        for (method, path, expected_allow) in [
+            (
+                "GET",
+                "/k/sink%20urn:iki:annotation",
+                if read_only { "" } else { "POST" },
+            ),
+            ("GET", "/k/sink%20urn:hello", ""),
+        ] {
+            let (status, headers, _) = roundtrip_at(
+                addr,
+                &format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+            );
+            assert_eq!(status, 405, "{method} {path}");
+            assert_eq!(
+                header(&headers, "allow"),
+                Some(expected_allow),
+                "{method} {path}"
+            );
+        }
+        if !read_only {
+            for path in ["/urn:hello", "/", "/sparql.js", "/k/source%20urn:hello"] {
+                let (status, headers, _) = roundtrip_at(
+                    addr,
+                    &format!(
+                        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n"
+                    ),
+                );
+                assert_eq!(status, 405, "POST {path}");
+                assert_eq!(header(&headers, "allow"), Some("GET, HEAD"), "POST {path}");
+            }
+        }
+    }
+}
+
+#[test]
 fn unsupported_methods_get_405_with_allow() {
     let (status, headers, _) =
         roundtrip("DELETE /urn:hello HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
     assert_eq!(status, 405);
-    assert_eq!(header(&headers, "allow"), Some("GET, HEAD, POST"));
+    assert_eq!(header(&headers, "allow"), Some("GET, HEAD"));
 }
 
 #[test]
@@ -920,7 +985,7 @@ fn meta_route_is_read_only_and_types_its_errors() {
         "POST /meta/urn:iki:annotation HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
     );
     assert_eq!(status, 405);
-    assert_eq!(header(&headers, "allow"), Some("GET"));
+    assert_eq!(header(&headers, "allow"), Some("GET, HEAD"));
     // Off loopback the read surface includes it.
     let (status, _, body) = roundtrip_at(
         readonly_addr(),
@@ -1181,7 +1246,7 @@ fn sparql_rejects_other_methods() {
     let (status, headers, _) =
         roundtrip("DELETE /sparql HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
     assert_eq!(status, 405);
-    assert_eq!(header(&headers, "allow"), Some("GET, POST"));
+    assert_eq!(header(&headers, "allow"), Some("GET, HEAD, POST"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1211,7 +1276,12 @@ fn readonly_bind_disables_the_write_surface() {
             ),
         );
         assert_eq!(status, 403, "for {path}");
-        assert_eq!(header(&headers, "allow"), Some("GET, HEAD"));
+        let allow = if path.starts_with("/k/") {
+            ""
+        } else {
+            "GET, HEAD"
+        };
+        assert_eq!(header(&headers, "allow"), Some(allow));
         let body = String::from_utf8(body).unwrap();
         assert!(body.contains("read-only"), "body was: {body}");
         assert!(body.contains("loopback"), "body was: {body}");
@@ -1529,11 +1599,6 @@ fn head_never_carries_a_body_on_any_route() {
 /// `0`. The body, the ETag's value and a nonzero length's value are not pinned: whether a
 /// validator is sent, and whether a length is zero, are.
 ///
-/// ★ Several lines are KNOWN DEFECTS recorded as they are, not the intended answers:
-///
-/// - `POST /urn:hello` answers `Allow: GET, HEAD` while PUT, DELETE and OPTIONS on the same
-///   resource answer `Allow: GET, HEAD, POST`. The `Allow` values are hard-coded per branch.
-///
 /// The request-intake probes record the refusals of a body this server cannot read (ledger
 /// #5228): a chunked body is `411`, `Transfer-Encoding` beside `Content-Length` and an
 /// unreadable or differing `Content-Length` are `400`. The library's intake (hyper) would read
@@ -1735,25 +1800,25 @@ const DOOR_HEADERS: &[&str] = &[
 const RECORDED: &str = r#"
 [loop] GET / [] => 200 | cache-control: no-store; connection: close; content-security-policy: page; content-type: text/html; charset=utf-8; cross-origin-opener-policy: same-origin; referrer-policy: no-referrer; x-content-type-options: nosniff
 [loop] HEAD / [] => 200 | cache-control: no-store; content-length: nonzero; content-security-policy: page; content-type: text/html; charset=utf-8
-[loop] OPTIONS / [] => 200 | cache-control: no-store; content-security-policy: page; content-type: text/html; charset=utf-8
+[loop] OPTIONS / [] => 405 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] GET /htmx.min.js [] => 200 | cache-control: public, max-age=86400; content-security-policy: sandbox; content-type: text/javascript; charset=utf-8
 [loop] GET /browse.css [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/css; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /shell.js [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/javascript; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /sparql.css [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/css; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /sparql.js [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/javascript; charset=utf-8; etag: "b3:…"; vary: Accept
-[loop] DELETE /sparql.js [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/javascript; charset=utf-8; etag: "b3:…"; vary: Accept
+[loop] DELETE /sparql.js [] => 405 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] GET /sparql [Accept: text/html] => 200 | cache-control: no-store; content-security-policy: page; content-type: text/html; charset=utf-8
 [loop] GET /sparql?query=SELECT%20*%20WHERE%20%7B%7D [] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: application/sparql-results+json; etag: "b3:…"; vary: Accept
 [loop] GET /sparql?query=nonsense [Accept: text/html] => 200 | cache-control: no-store; content-security-policy: page; content-type: text/html; charset=utf-8
 [loop] GET /sparql?query=nonsense [] => 400 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] POST /sparql [Content-Type: application/sparql-query, Content-Length: 17] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: application/sparql-results+json; etag: "b3:…"; vary: Accept
-[loop] OPTIONS /sparql [] => 405 | allow: GET, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] OPTIONS /sparql [] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] GET /browse/urn:hello [] => 200 | cache-control: no-store; content-security-policy: page; content-type: text/html; charset=utf-8
 [loop] GET /meta/urn:hello [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/turtle; charset=utf-8; etag: "b3:…"; vary: Accept
-[loop] OPTIONS /meta/urn:hello [] => 405 | allow: GET; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] OPTIONS /meta/urn:hello [] => 405 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] GET /k/source%20urn:hello [] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] POST /k/sink%20urn:iki:annotation [Content-Length: 0] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
-[loop] OPTIONS /k/source%20urn:hello [] => 405 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] OPTIONS /k/source%20urn:hello [] => 405 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] GET /urn:hello [] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] HEAD /urn:hello [] => 200 | cache-control: no-store; content-length: nonzero; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /urn:pure [] => 200 | cache-control: public, no-cache; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
@@ -1770,8 +1835,8 @@ const RECORDED: &str = r#"
 [loop] GET /http:example [] => 404 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] POST /urn:hello [Content-Length: 0] => 405 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] POST /urn:iki:annotation [Content-Length: 0] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
-[loop] PUT /urn:hello [Content-Length: 0] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
-[loop] DELETE /urn:hello [] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] PUT /urn:hello [Content-Length: 0] => 405 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] DELETE /urn:hello [] => 405 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] GET /urn:hello [Host: evil.example] => 421 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] POST /urn:iki:annotation [Transfer-Encoding: chunked] => 411 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] POST /sparql [Content-Type: application/sparql-query, Transfer-Encoding: chunked] => 411 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
@@ -1782,7 +1847,7 @@ const RECORDED: &str = r#"
 [loop] GET /urn:hello [Accept: image/png] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /urn:hello [If-Match: "nope"] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] POST /urn:iki:annotation:abc [If-Match: "nope", Content-Length: 0] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
-[loop] OPTIONS /urn:hello [] => 405 | allow: GET, HEAD, POST; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
+[loop] OPTIONS /urn:hello [] => 405 | allow: GET, HEAD; cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
 [loop] GET /urn:hello [Origin: https://other.example] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /urn:hello [Range: bytes=0-1] => 200 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8; etag: "b3:…"; vary: Accept
 [loop] GET /urn:missing [Accept: text/html] => 404 | cache-control: no-store; content-security-policy: sandbox; content-type: text/plain; charset=utf-8
